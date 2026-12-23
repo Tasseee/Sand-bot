@@ -5,12 +5,22 @@ public class PshConfig {
     public int sandDepthBelow = 5;
     public int sandDepthAbove = 2;
     public int scanIntervalTicks = 10;
+    public int sandCacheRefreshTicks = 400;
     public int maxSafeDrop = 2;
     public double miningRange = 4.0;
 
     public double itemPickupRange = 1.5;
     public double itemSearchRadius = 8.0;
     public int maxStuckTicks = 100;
+    public int antiStuckRecoveryAttempts = 3;
+
+    public boolean smartPathfindingEnabled = true;
+    public int pathfindingMaxNodes = 1800;
+    public boolean smartInventoryEnabled = true;
+    public boolean antiStuckEnabled = true;
+    public boolean autoToolManagement = true;
+    public boolean autoRtpEnabled = true;
+    public boolean statsHudEnabled = true;
 
     public double dangerMobRadius = 6.0;
     public double creeperRange = 4.0;
@@ -21,7 +31,7 @@ public class PshConfig {
     public double endermanRange = 5.0;
     public double tntDangerRange = 8.0;
 
-    // RTP coordinates are stored against a 1920 x 1080 reference GUI.
+    // RTP coordinates are used only after an RTP menu has been recognized.
     public int rtpButtonX = 960;
     public int rtpButtonY = 551;
     public int rtpMenuTimeoutTicks = 200;
@@ -47,7 +57,7 @@ public class PshConfig {
     public int statsChatInterval = 1200;
     public boolean soundFeedback = true;
 
-    // HugoSMP order menu settings. Slots are container-relative, not player-inventory slots.
+    // HugoSMP order settings. Slots remain fallback values if menu labels cannot be read.
     public boolean hugoSmpEnabled = true;
     public boolean autoOrderOnFullInventory = true;
     public String orderCommand = "order sand";
@@ -64,11 +74,14 @@ public class PshConfig {
         sandDepthBelow = clamp(sandDepthBelow, 0, 32);
         sandDepthAbove = clamp(sandDepthAbove, 0, 32);
         scanIntervalTicks = clamp(scanIntervalTicks, 1, 200);
+        sandCacheRefreshTicks = clamp(sandCacheRefreshTicks, 40, 7200);
         maxSafeDrop = clamp(maxSafeDrop, 0, 8);
         miningRange = clamp(miningRange, 1.0, 6.0);
         itemPickupRange = clamp(itemPickupRange, 0.5, 4.0);
         itemSearchRadius = clamp(itemSearchRadius, 1.0, 32.0);
         maxStuckTicks = clamp(maxStuckTicks, 10, 1200);
+        antiStuckRecoveryAttempts = clamp(antiStuckRecoveryAttempts, 1, 10);
+        pathfindingMaxNodes = clamp(pathfindingMaxNodes, 100, 5000);
         rtpButtonX = clamp(rtpButtonX, 0, 1920);
         rtpButtonY = clamp(rtpButtonY, 0, 1080);
         rtpMenuTimeoutTicks = clamp(rtpMenuTimeoutTicks, 20, 1200);

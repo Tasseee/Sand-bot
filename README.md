@@ -1,8 +1,8 @@
-# Perfect Sand Harvester
+# Perfect Sand Harvester 5.0
 
 Fabric client mod for Minecraft **1.21.11**.
 
-## Current project setup
+## Project setup
 
 - Java: 21
 - Minecraft: 1.21.11
@@ -15,31 +15,32 @@ Fabric client mod for Minecraft **1.21.11**.
 
 - **Right Shift** toggles the harvester on/off.
 - **J** opens the settings screen.
-- In the settings screen, click **HugoSMP mode** to enable or disable HugoSMP-specific automation. The choice is saved to the local config.
-- With HugoSMP mode disabled, the mod does not run `/order sand` and does not click the RTP menu. When inventory is full, farming pauses.
+- The settings screen has a feature page and a tuning page. Changes are saved to the local JSON config.
+- HugoSMP mode can be disabled independently. With it off, the mod does not run `/order sand` and skips the extra RTP-menu click.
 
-## Features
+## Upgrades in 5.0
 
-- Search nearby normal sand and mine it with a suitable hotbar shovel.
-- Search nearby normal sand and mine it with a suitable hotbar shovel.
-- Pick up nearby item entities.
-- Pause while a GUI is open.
-- Optional food use, danger checks, and water-bucket fall response.
-- Optional RTP command and configurable RTP-menu click.
-- Optional order menu workflow with container-only slot scanning.
-- Local JSON config and statistics.
+- A* pathfinding for reaching sand and dropped items, with the previous safe-direction movement as fallback.
+- Smart inventory capacity detection: a partially filled sand stack still counts as available space.
+- HugoSMP order-menu recognition using menu titles and item names before interacting; button labels are searched before configured fallback slots are used.
+- Two-page settings GUI with switches and sliders for ranges and behavior.
+- Cached sand scans that refresh after a timer or enough movement.
+- Anti-stuck recovery with alternate route attempts and optional RTP fallback.
+- Live HUD session totals and sand-per-hour estimate.
+- Shovel manager that prioritizes tool tier and remaining durability, then switches away from worn-out tools.
+- GitHub Actions build artifacts on pushes, plus automatic GitHub Releases when a `v*` version tag is pushed.
 
 ## Build a JAR on GitHub
 
-Every push to main starts the GitHub Actions build.
+Every push to `main` starts the GitHub Actions build.
 
 1. Open the repository's Actions tab.
-2. Select Build Fabric mod.
+2. Select **Build Fabric mod**.
 3. Open the latest successful run.
-4. Download the perfectsandharvester-jar artifact.
+4. Download the `perfectsandharvester-jar` artifact.
 5. Put the release JAR into your Minecraft 1.21.11 mods folder together with Fabric API.
 
-You can also start a build manually with Actions → Build Fabric mod → Run workflow.
+Pushing a tag such as `v5.0.0` also creates a GitHub Release and attaches the remapped JAR automatically.
 
 ## Build locally on Windows
 
@@ -48,15 +49,15 @@ Install JDK 21 and Gradle 9.2.1, then open a terminal in this repository:
     gradle --version
     gradle clean build
 
-The remapped release JAR is written to build/libs. The -dev.jar and -sources.jar files are not the release mod.
+The remapped release JAR is written to `build/libs`. The `-dev.jar` and `-sources.jar` files are not the release mod.
 
 ## Configuration
 
-After the first launch, edit:
+After the first launch, settings are stored in:
 
     .minecraft/config/perfectsandharvester.json
 
-Order-menu slot values are relative to the container area. Servers can change menu layouts; verify the menu and adjust these values before enabling automatic ordering.
+Menu-slot values are fallback settings for HugoSMP layouts that do not expose recognizable item labels. Menu recognition is deliberately required before the automation interacts with a container.
 
 ## Important
 

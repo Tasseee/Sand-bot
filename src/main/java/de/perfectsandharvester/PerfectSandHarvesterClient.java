@@ -109,6 +109,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int pathIndex;
     private int stuckRecoveryCount;
     private float movementYawTarget = Float.NaN;
+    private double movementDistanceHint;
 
     private int targetItemId = -1;
     private int itemStuckTicks;
@@ -1266,8 +1267,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 continue;
             }
 
-            Vec3d toCandidate = candidate.toCenterPos()
-                    .subtract(new Vec3d(player.getX(), player.getY(), player.getZ()));
+            Vec3d toCandidate = candidate.toCenterPos().subtract(player.getEyePos());
             double distance = toCandidate.length();
             float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
             double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 4.0;
@@ -1416,11 +1416,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pathAge = 0;
         pathIndex = 0;
         movementYawTarget = Float.NaN;
+        movementDistanceHint = 0.0;
     }
 
     private void walkToPoint(MinecraftClient client, Vec3d target, double stopRange) {
         ClientPlayerEntity player = client.player;
         if (!config.smartPathfindingEnabled) {
+            movementDistanceHint = Math.hypot(target.x - player.getX(), target.z - player.getZ());
             walkTowardDirection(client, target.x - player.getX(), target.z - player.getZ());
             return;
         }
@@ -1429,6 +1431,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (goal == null) {
             // No safe standing position was found. Do not blindly walk through
             // obstacles; let the stuck recovery logic choose another target.
+            movementDistanceHint = 0.0;
             stopMovement(client);
             return;
         }
@@ -1441,6 +1444,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         } else {
             pathAge--;
         }
+
+        movementDistanceHint = remainingPathDistance(player);
 
         while (pathIndex < currentPath.size()) {
             BlockPos waypoint = currentPath.get(pathIndex);
@@ -1465,6 +1470,21 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         walkTowardDirection(client,
                 waypoint.getX() + 0.5 - player.getX(),
                 waypoint.getZ() + 0.5 - player.getZ());
+    }
+
+    private double remainingPathDistance(ClientPlayerEntity player) {
+        double distance = 0.0;
+        double x = player.getX();
+        double z = player.getZ();
+        for (int i = pathIndex; i < currentPath.size(); i++) {
+            BlockPos waypoint = currentPath.get(i);
+            double nextX = waypoint.getX() + 0.5;
+            double nextZ = waypoint.getZ() + 0.5;
+            distance += Math.hypot(nextX - x, nextZ - z);
+            x = nextX;
+            z = nextZ;
+        }
+        return distance;
     }
 
     private BlockPos findStandPosition(MinecraftClient client, Vec3d target, double stopRange) {
@@ -1506,7 +1526,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         costs.put(start, 0.0);
 
         int visited = 0;
-        int[][] directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int[][] directions = {
+                {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+        };
         while (!open.isEmpty() && visited < config.pathfindingMaxNodes) {
             PathNode current = open.poll();
             if (!closed.add(current.pos)) continue;
@@ -1523,15 +1546,24 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
 
             for (int[] direction : directions) {
+                boolean diagonal = direction[0] != 0 && direction[1] != 0;
                 for (int dy = -1; dy <= 1; dy++) {
                     BlockPos next = current.pos.add(direction[0], dy, direction[1]);
+                    if (diagonal) {
+                        // Prevent corner-cutting: both adjoining side cells must
+                        // be valid standing nodes at the same elevation change.
+                        BlockPos sideX = current.pos.add(direction[0], dy, 0);
+                        BlockPos sideZ = current.pos.add(0, dy, direction[1]);
+                        if (!isPathNode(client, sideX) || !isPathNode(client, sideZ)) continue;
+                    }
                     if (Math.abs(next.getY() - start.getY()) > 4
                             || Math.abs(next.getX() - start.getX()) > 32
                             || Math.abs(next.getZ() - start.getZ()) > 32
                             || closed.contains(next)
                             || (!next.equals(goal) && !isPathNode(client, next))) continue;
 
-                    double newCost = current.cost + 1.0 + Math.abs(dy) * 0.65;
+                    double stepCost = (diagonal ? Math.sqrt(2.0) : 1.0) + Math.abs(dy) * 0.65;
+                    double newCost = current.cost + stepCost;
                     if (newCost >= costs.getOrDefault(next, Double.MAX_VALUE)) continue;
                     costs.put(next, newCost);
                     previous.put(next, current.pos);
@@ -1543,9 +1575,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private double pathHeuristic(BlockPos from, BlockPos to) {
-        return Math.abs(from.getX() - to.getX())
-                + Math.abs(from.getZ() - to.getZ())
-                + Math.abs(from.getY() - to.getY()) * 1.5;
+        int dx = Math.abs(from.getX() - to.getX());
+        int dz = Math.abs(from.getZ() - to.getZ());
+        int diagonal = Math.min(dx, dz);
+        int straight = Math.max(dx, dz) - diagonal;
+        // Octile distance matches diagonal movement cost; vertical cost stays
+        // conservative so A* does not overestimate a possible route.
+        return diagonal * Math.sqrt(2.0) + straight
+                + Math.abs(from.getY() - to.getY()) * 0.65;
     }
 
     private boolean isPathNode(MinecraftClient client, BlockPos feet) {
@@ -1697,12 +1734,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         double moveX = -Math.sin(moveRadians);
         double moveZ = Math.cos(moveRadians);
         client.options.forwardKey.setPressed(true);
-        client.options.jumpKey.setPressed(needsJump(client, player, moveX, moveZ)
+        // Sprint only on longer, safe approaches and when hunger permits it.
+        // Near a block or item, keep normal walking speed for precise positioning.
+        boolean jumpNeeded = needsJump(client, player, moveX, moveZ);
+        boolean canSprint = config.sprintEnabled
+                && movementDistanceHint >= config.sprintMinDistance
+                && player.getHungerManager().getFoodLevel() > config.sprintFoodThreshold
+                && player.isOnGround()
+                && !jumpNeeded
+                && !player.isTouchingWater()
+                && !player.isSwimming();
+        client.options.jumpKey.setPressed(jumpNeeded
                 || player.isTouchingWater() || player.isSwimming());
-
-        // Walking speed is more predictable for precise positioning near sand.
-        client.options.sprintKey.setPressed(false);
-        player.setSprinting(false);
+        client.options.sprintKey.setPressed(canSprint);
+        player.setSprinting(canSprint);
     }
 
     private boolean isDirectionSafe(MinecraftClient client, float yaw) {

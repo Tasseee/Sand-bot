@@ -1,0 +1,48 @@
+name: Build Fabric mod
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.2.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.2.1"
+
+      - name: Build remapped JAR
+        run: gradle --no-daemon clean build
+
+      - name: Collect release JAR
+        shell: bash
+        run: |
+          mkdir -p dist
+          find build/libs -maxdepth 1 -type f -name '*.jar' \
+            ! -name '*-dev.jar' \
+            ! -name '*-sources.jar' \
+            -exec cp {} dist/ \;
+          test -n "$(find dist -maxdepth 1 -name '*.jar' -print -quit)"
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: perfectsandharvester-jar
+          path: dist/*.jar
+          if-no-files-found: error
+          retention-days: 14

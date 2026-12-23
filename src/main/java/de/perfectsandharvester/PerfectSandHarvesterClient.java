@@ -86,6 +86,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int scanTicks;
 
     private BlockPos targetSand;
+    private BlockPos lastMinedSandPos;
     private BlockPos miningTarget;
     private int miningTargetInitialColumnCount;
     private BlockPos pendingBreakTarget;
@@ -103,6 +104,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int pathAge;
     private int pathIndex;
     private int stuckRecoveryCount;
+    private float movementYawTarget = Float.NaN;
 
     private int targetItemId = -1;
     private int itemStuckTicks;
@@ -286,6 +288,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void resetTracking() {
         stateTicks = scanTicks = sandStuckTicks = 0;
         targetSand = null;
+        lastMinedSandPos = null;
+        movementYawTarget = Float.NaN;
         miningTarget = null;
         miningTargetInitialColumnCount = 0;
         pendingBreakTarget = null;
@@ -295,6 +299,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         lastSandDistance = Double.MAX_VALUE;
         targetItemId = -1;
         itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
+        pendingPickupItem = null;
+        pendingPickupInventoryCount = pendingPickupMissingTicks = 0;
         lastItemDistance = Double.MAX_VALUE;
         blockedItemIds.clear();
         blockedItemClearTicks = 0;
@@ -557,6 +563,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stopMovement(client);
         stopMining(client);
         targetSand = null;
+        lastMinedSandPos = null;
         targetItemId = -1;
         clearPath();
         sandCacheBuilt = false;
@@ -1035,7 +1042,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statSand++;
             sessionSand++;
             checkAchievements(client);
-            sandCache.remove(pending);
+            lastMinedSandPos = pending.toImmutable();
+            refreshSandNeighborhood(client, pending, 5);
             targetSand = null;
             pendingBreakTarget = null;
             pendingBreakInitialColumnCount = 0;
@@ -1187,7 +1195,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         double bestScore = Double.MAX_VALUE;
         BlockPos bestVisible = null;
         double bestVisibleScore = Double.MAX_VALUE;
+
+        // Prefer a small cluster around the block just mined. This keeps the
+        // harvesting route local instead of immediately turning toward distant sand.
+        BlockPos bestCluster = null;
+        double bestClusterScore = Double.MAX_VALUE;
+        BlockPos bestVisibleCluster = null;
+        double bestVisibleClusterScore = Double.MAX_VALUE;
         double reach = player.getBlockInteractionRange();
+
         var iterator = sandCache.iterator();
         while (iterator.hasNext()) {
             BlockPos candidate = iterator.next();
@@ -1195,7 +1211,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 iterator.remove();
                 continue;
             }
-            Vec3d toCandidate = candidate.toCenterPos().subtract(new Vec3d(player.getX(), player.getY(), player.getZ()));
+
+            Vec3d toCandidate = candidate.toCenterPos()
+                    .subtract(new Vec3d(player.getX(), player.getY(), player.getZ()));
             double distance = toCandidate.length();
             float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
             double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 4.0;
@@ -1205,12 +1223,41 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 bestScore = score;
                 best = candidate;
             }
+
+            boolean nearLastMined = false;
+            double clusterDistance = 0.0;
+            if (lastMinedSandPos != null) {
+                int dx = candidate.getX() - lastMinedSandPos.getX();
+                int dy = Math.abs(candidate.getY() - lastMinedSandPos.getY());
+                int dz = candidate.getZ() - lastMinedSandPos.getZ();
+                clusterDistance = Math.sqrt(dx * dx + dz * dz);
+                nearLastMined = clusterDistance <= 5.0 && dy <= 4;
+            }
+
+            if (nearLastMined) {
+                double localScore = distance + turnPenalty * 0.65
+                        + verticalPenalty + clusterDistance * 0.55;
+                if (localScore < bestClusterScore) {
+                    bestClusterScore = localScore;
+                    bestCluster = candidate;
+                }
+                if (player.getEyePos().distanceTo(candidate.toCenterPos()) <= reach
+                        && canSeeSandBlock(client, candidate)
+                        && localScore < bestVisibleClusterScore) {
+                    bestVisibleClusterScore = localScore;
+                    bestVisibleCluster = candidate;
+                }
+            }
+
             if (player.getEyePos().distanceTo(candidate.toCenterPos()) <= reach
                     && canSeeSandBlock(client, candidate) && score < bestVisibleScore) {
                 bestVisibleScore = score;
                 bestVisible = candidate;
             }
         }
+
+        if (bestVisibleCluster != null) return bestVisibleCluster;
+        if (bestCluster != null) return bestCluster;
         return bestVisible != null ? bestVisible : best;
     }
 
@@ -1232,6 +1279,28 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             count++;
         }
         return count;
+    }
+
+    private void refreshSandNeighborhood(MinecraftClient client, BlockPos center, int radius) {
+        sandCache.removeIf(pos -> Math.abs(pos.getX() - center.getX()) <= radius
+                && Math.abs(pos.getZ() - center.getZ()) <= radius
+                && Math.abs(pos.getY() - center.getY()) <= 4
+                && !client.world.getBlockState(pos).isOf(Blocks.SAND));
+
+        BlockPos.Mutable mutable = new BlockPos.Mutable();
+        int minY = Math.max(center.getY() - 4, client.world.getBottomY());
+        int maxY = Math.min(center.getY() + 4, client.world.getTopYInclusive());
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int y = minY; y <= maxY; y++) {
+                    mutable.set(center.getX() + dx, y, center.getZ() + dz);
+                    if (client.world.getBlockState(mutable).isOf(Blocks.SAND)) {
+                        BlockPos found = mutable.toImmutable();
+                        if (!sandCache.contains(found)) sandCache.add(found);
+                    }
+                }
+            }
+        }
     }
 
     private void refreshSandCache(MinecraftClient client, BlockPos origin) {
@@ -1289,6 +1358,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pathGoal = null;
         pathAge = 0;
         pathIndex = 0;
+        movementYawTarget = Float.NaN;
     }
 
     private void walkToPoint(MinecraftClient client, Vec3d target, double stopRange) {
@@ -1488,8 +1558,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         float yawDelta = normalizeAngle(targetYaw - player.getYaw());
         float pitchDelta = targetPitch - player.getPitch();
 
-        float yawStep = Math.max(-18.0f, Math.min(18.0f, yawDelta));
-        float pitchStep = Math.max(-14.0f, Math.min(14.0f, pitchDelta));
+        float yawStep = Math.max(-8.0f, Math.min(8.0f, yawDelta));
+        float pitchStep = Math.max(-6.0f, Math.min(6.0f, pitchDelta));
         player.setYaw(player.getYaw() + yawStep);
         player.setPitch(Math.max(-90.0f, Math.min(90.0f, player.getPitch() + pitchStep)));
 
@@ -1508,37 +1578,58 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         double nx = dx / length;
         double nz = dz / length;
         float wantedYaw = (float) Math.toDegrees(Math.atan2(-nx, nz));
-        float[] alternatives = {
-                wantedYaw, wantedYaw + 45, wantedYaw - 45, wantedYaw + 90,
-                wantedYaw - 90, wantedYaw + 135, wantedYaw - 135, wantedYaw + 180
-        };
+        float[] offsets = {0.0f, 30.0f, -30.0f, 60.0f, -60.0f,
+                90.0f, -90.0f, 135.0f, -135.0f, 180.0f};
         float chosenYaw = Float.NaN;
-        for (float candidate : alternatives) {
-            if (isDirectionSafe(client, candidate)) {
+        double bestDirectionScore = Double.MAX_VALUE;
+        for (float offset : offsets) {
+            float candidate = wantedYaw + offset;
+            if (!isDirectionSafe(client, candidate)) continue;
+
+            double deviationFromRoute = Math.abs(normalizeAngle(candidate - wantedYaw));
+            double turnFromCurrent = Math.abs(normalizeAngle(candidate - player.getYaw()));
+            double score = deviationFromRoute * 2.0 + turnFromCurrent * 0.12;
+
+            // Small hysteresis: keep a previously chosen safe direction when its
+            // score is almost as good, rather than switching left/right each tick.
+            if (Float.isFinite(movementYawTarget)
+                    && Math.abs(normalizeAngle(candidate - movementYawTarget)) <= 10.0f) {
+                score -= 4.0;
+            }
+            if (score < bestDirectionScore) {
+                bestDirectionScore = score;
                 chosenYaw = candidate;
-                break;
             }
         }
         if (Float.isNaN(chosenYaw)) {
+            movementYawTarget = Float.NaN;
             stopMovement(client);
             return;
         }
 
+        movementYawTarget = chosenYaw;
         float yawDifference = normalizeAngle(chosenYaw - player.getYaw());
-        float turnStep = Math.max(-18.0f, Math.min(18.0f, yawDifference));
+        float turnStep = Math.max(-5.0f, Math.min(5.0f, yawDifference));
         player.setYaw(player.getYaw() + turnStep);
         lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
-        if (Math.abs(yawDifference) > 30.0f) {
+
+        // Do not walk sideways while the camera is still turning toward the route.
+        if (Math.abs(yawDifference) > 12.0f) {
             stopMovement(client);
             return;
         }
+
+        double moveRadians = Math.toRadians(chosenYaw);
+        double moveX = -Math.sin(moveRadians);
+        double moveZ = Math.cos(moveRadians);
         client.options.forwardKey.setPressed(true);
-        client.options.jumpKey.setPressed(needsJump(client, player, nx, nz)
+        client.options.jumpKey.setPressed(needsJump(client, player, moveX, moveZ)
                 || player.isTouchingWater() || player.isSwimming());
-        boolean sprint = config.sprintEnabled && length > config.sprintMinDistance
-                && player.getHungerManager().getFoodLevel() > config.sprintFoodThreshold;
-        client.options.sprintKey.setPressed(sprint);
+
+        // Walking speed is more predictable for precise positioning near sand.
+        client.options.sprintKey.setPressed(false);
+        player.setSprinting(false);
     }
 
     private boolean isDirectionSafe(MinecraftClient client, float yaw) {

@@ -57,6 +57,18 @@ public final class PshSettingsScreen extends Screen {
                     () -> config.statsHudEnabled, value -> config.statsHudEnabled = value);
             addToggle("screen.perfectsandharvester.tool_manager", rightX, top + rowGap * 3,
                     () -> config.autoToolManagement, value -> config.autoToolManagement = value);
+            addToggle("screen.perfectsandharvester.player_safety", leftX, top + rowGap * 5,
+                    () -> config.playerSafetyEnabled, value -> config.playerSafetyEnabled = value);
+            addToggle("screen.perfectsandharvester.player_auto_rtp", leftX, top + rowGap * 6,
+                    () -> config.playerAutoRtp, value -> config.playerAutoRtp = value);
+            addToggle("screen.perfectsandharvester.auto_pause_disconnect", leftX, top + rowGap * 7,
+                    () -> config.autoPauseOnDisconnect, value -> config.autoPauseOnDisconnect = value);
+            addToggle("screen.perfectsandharvester.smart_notifications", rightX, top + rowGap * 4,
+                    () -> config.smartNotificationsEnabled, value -> config.smartNotificationsEnabled = value);
+            addToggle("screen.perfectsandharvester.performance_monitor", rightX, top + rowGap * 5,
+                    () -> config.performanceMonitorEnabled, value -> config.performanceMonitorEnabled = value);
+            addToggle("screen.perfectsandharvester.achievements", rightX, top + rowGap * 6,
+                    () -> config.achievementsEnabled, value -> config.achievementsEnabled = value);
         } else {
             addSlider("screen.perfectsandharvester.sand_radius", leftX, top, columnWidth,
                     4, 64, config.sandSearchRadius, value -> config.sandSearchRadius = value);
@@ -70,6 +82,14 @@ public final class PshSettingsScreen extends Screen {
                     0, 8, config.maxSafeDrop, value -> config.maxSafeDrop = value);
             addSlider("screen.perfectsandharvester.food_level", rightX, top + rowGap * 2, columnWidth,
                     1, 20, config.eatAtFoodLevel, value -> config.eatAtFoodLevel = value);
+            addSlider("screen.perfectsandharvester.player_radius", leftX, top + rowGap * 3, columnWidth,
+                    4, 48, config.playerDetectionRadius, value -> config.playerDetectionRadius = value);
+            addSlider("screen.perfectsandharvester.hud_x", leftX, top + rowGap * 4, columnWidth,
+                    0, Math.max(0, this.width - 155), config.hudX, value -> config.hudX = value);
+            addSlider("screen.perfectsandharvester.hud_y", leftX, top + rowGap * 5, columnWidth,
+                    0, Math.max(0, this.height - 135), config.hudY, value -> config.hudY = value);
+            addSlider("screen.perfectsandharvester.hud_scale", rightX, top + rowGap * 3, columnWidth,
+                    70, 150, config.hudScalePercent, value -> config.hudScalePercent = value);
         }
 
         this.addDrawableChild(ButtonWidget.builder(
@@ -123,6 +143,9 @@ public final class PshSettingsScreen extends Screen {
                         : "screen.perfectsandharvester.tuning"),
                 this.width / 2, 45, 0xA0A0A0
         );
+        context.drawCenteredTextWithShadow(this.textRenderer,
+                Text.translatable("screen.perfectsandharvester.shortcuts"),
+                this.width / 2, 61, 0xE9C46A);
     }
 
     @Override

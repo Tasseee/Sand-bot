@@ -25,6 +25,7 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.TntEntity;
 import net.minecraft.entity.boss.WitherEntity;
 import net.minecraft.entity.mob.BlazeEntity;
@@ -65,6 +66,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private static KeyBinding toggleKey;
     private static KeyBinding settingsKey;
+    private static KeyBinding dashboardKey;
+    private static KeyBinding hudEditorKey;
     private PshConfig config = new PshConfig();
     private final PshHud pshHud = new PshHud();
     private long sessionElapsedMillis;
@@ -122,11 +125,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private long sessionItems;
     private long sessionStarted;
     private int statsTicks;
+    private String notificationText = "";
+    private long notificationUntilMillis;
+    private long totalScanNanos;
+    private long lastScanNanos;
+    private long scanCount;
 
     @Override
     public void onInitializeClient() {
         loadConfig();
         loadStats();
+        config.achievementTier = Math.max(config.achievementTier, earnedAchievementTier(statSand));
+        saveConfig();
 
         KeyBinding.Category category =
                 KeyBinding.Category.create(Identifier.of(MOD_ID, "main"));
@@ -140,6 +150,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 "key.perfectsandharvester.settings",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_J,
+                category
+        ));
+        dashboardKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.perfectsandharvester.dashboard",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_K,
+                category
+        ));
+        hudEditorKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.perfectsandharvester.hud_editor",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_L,
                 category
         ));
 
@@ -158,15 +180,33 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             while (settingsKey.wasPressed()) {
                 client.setScreen(new PshSettingsScreen(client.currentScreen, config, this::saveConfig));
             }
+            while (dashboardKey.wasPressed()) {
+                client.setScreen(new PshStatsScreen(client.currentScreen,
+                        statSand, statRtp, statItems, sessionSand, sessionRtp, sessionItems,
+                        sessionElapsedMillis / 1000L, averageScanNanos(), scanCount, config.achievementTier,
+                        config.performanceMonitorEnabled));
+            }
+            while (hudEditorKey.wasPressed()) {
+                client.setScreen(new PshHudEditorScreen(client.currentScreen, config, this::saveConfig,
+                        pshHud, currentHudStatus(), statSand, sessionSand, sessionItems, sessionRtp,
+                        sessionElapsedMillis / 1000L));
+            }
         }
 
-        if (client.currentScreen instanceof PshSettingsScreen) {
+        if (client.currentScreen instanceof PshSettingsScreen
+                || client.currentScreen instanceof PshHudEditorScreen
+                || client.currentScreen instanceof PshStatsScreen) {
             stopMovement(client);
             return;
         }
 
         if (client.player == null || client.world == null) {
             stopMovement(client);
+            if (config.autoPauseOnDisconnect && state != State.IDLE) {
+                state = State.IDLE;
+                resetTracking();
+                saveStats();
+            }
             return;
         }
         if (state == State.IDLE) return;
@@ -262,6 +302,21 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             saveStats();
             return;
         }
+        if (config.playerSafetyEnabled) {
+            PlayerEntity nearbyPlayer = findVisibleOtherPlayer(client, player);
+            if (nearbyPlayer != null) {
+                stopMovement(client);
+                String playerName = nearbyPlayer.getName().getString();
+                if (config.playerAutoRtp) {
+                    triggerRtp(client, "Spieler in Sichtweite: " + playerName);
+                } else {
+                    state = State.IDLE;
+                    saveStats();
+                    sendMessage(client, "§eSpieler in Sichtweite (" + playerName + ") – Farm pausiert");
+                }
+                return;
+            }
+        }
         if (hasTakenDamage(player)) {
             triggerRtp(client, "Schaden");
             return;
@@ -322,6 +377,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
         if (handleItemPickup(client)) return;
         handleSandFarming(client);
+    }
+
+    private PlayerEntity findVisibleOtherPlayer(MinecraftClient client, ClientPlayerEntity self) {
+        double maxDistanceSquared = (double) config.playerDetectionRadius * config.playerDetectionRadius;
+        for (PlayerEntity other : client.world.getPlayers()) {
+            if (other == self || !other.isAlive() || other.isSpectator()) continue;
+            if (self.squaredDistanceTo(other) > maxDistanceSquared) continue;
+            if (self.canSee(other)) return other;
+        }
+        return null;
     }
 
     private void detectManualLookChange(ClientPlayerEntity player) {
@@ -852,6 +917,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
             statSand++;
             sessionSand++;
+            checkAchievements(client);
             sandCache.remove(targetSand);
             targetSand = null;
             sandStuckTicks = 0;
@@ -867,7 +933,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 return;
             }
             scanTicks = config.scanIntervalTicks;
+            long scanStartedAt = System.nanoTime();
             targetSand = findNearestSand(client);
+            if (config.performanceMonitorEnabled) recordScanTime(System.nanoTime() - scanStartedAt);
             if (targetSand == null) {
                 stopMovement(client);
                 triggerRtp(client, "Kein Sand in Reichweite");
@@ -1324,17 +1392,69 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         MinecraftClient client = MinecraftClient.getInstance();
         if (!config.statsHudEnabled || client.player == null) return;
 
-        de.perfectsandharvester.hud.PshHud.HudStatus hudStatus =
-                state == State.ACTIVE
-                        ? de.perfectsandharvester.hud.PshHud.HudStatus.ACTIVE
-                        : state == State.IDLE
-                        ? de.perfectsandharvester.hud.PshHud.HudStatus.PAUSED
-                        : state.name().startsWith("RTP")
-                        ? de.perfectsandharvester.hud.PshHud.HudStatus.RTP
-                        : de.perfectsandharvester.hud.PshHud.HudStatus.ORDER;
+        if (client.currentScreen instanceof PshHudEditorScreen
+                || client.currentScreen instanceof PshStatsScreen) return;
+        if (config.statsHudEnabled) {
+            pshHud.render(context, client, currentHudStatus(), statSand, sessionSand,
+                    sessionItems, sessionRtp, sessionElapsedMillis / 1000L,
+                    config.hudX, config.hudY, config.hudScalePercent);
+        }
+        renderNotification(context, client);
+    }
 
-        pshHud.render(context, client, hudStatus, statSand, sessionSand,
-                sessionItems, sessionRtp, sessionElapsedMillis / 1000L);
+    private PshHud.HudStatus currentHudStatus() {
+        return state == State.ACTIVE ? PshHud.HudStatus.ACTIVE
+                : state == State.IDLE ? PshHud.HudStatus.PAUSED
+                : state.name().startsWith("RTP") ? PshHud.HudStatus.RTP : PshHud.HudStatus.ORDER;
+    }
+
+    private void renderNotification(DrawContext context, MinecraftClient client) {
+        if (!config.smartNotificationsEnabled || notificationText.isBlank()) return;
+        long remaining = notificationUntilMillis - System.currentTimeMillis();
+        if (remaining <= 0) return;
+        int x = config.hudX;
+        int y = config.hudY + Math.round(136 * config.hudScalePercent / 100.0f);
+        String message = notificationText;
+        int maxWidth = Math.max(120, Math.min(300, client.getWindow().getScaledWidth() - x - 8));
+        while (client.textRenderer.getWidth(message) > maxWidth - 18 && message.length() > 8) {
+            message = message.substring(0, message.length() - 2);
+        }
+        int width = Math.min(maxWidth, client.textRenderer.getWidth(message) + 18);
+        int alpha = Math.min(0xD8, (int) (0xD8 * Math.min(1.0, remaining / 350.0)));
+        context.fill(x, y, x + width, y + 22, (alpha << 24) | 0x000B101A);
+        context.fill(x, y, x + 2, y + 22, (alpha << 24) | 0x00E9C46A);
+        context.drawText(client.textRenderer, message, x + 9, y + 7,
+                (Math.min(255, alpha + 24) << 24) | 0x00F4F1E8, true);
+    }
+
+    private void recordScanTime(long nanos) {
+        lastScanNanos = Math.max(0L, nanos);
+        totalScanNanos += lastScanNanos;
+        scanCount++;
+    }
+
+    private long averageScanNanos() {
+        return scanCount <= 0 ? 0L : totalScanNanos / scanCount;
+    }
+
+    private int earnedAchievementTier(long sand) {
+        long[] thresholds = {100L, 1_000L, 5_000L, 10_000L, 50_000L, 100_000L};
+        int tier = 0;
+        while (tier < thresholds.length && sand >= thresholds[tier]) tier++;
+        return tier;
+    }
+
+    private void checkAchievements(MinecraftClient client) {
+        if (!config.achievementsEnabled) return;
+        long[] thresholds = {100L, 1_000L, 5_000L, 10_000L, 50_000L, 100_000L};
+        String[] names = {"Sandstarter", "Sand-Sammler", "Wüstenprofi",
+                "Sand-Meister", "Sand-Legende", "Sand-Titan"};
+        while (config.achievementTier < thresholds.length
+                && statSand >= thresholds[config.achievementTier]) {
+            config.achievementTier++;
+            sendMessage(client, "§6Achievement freigeschaltet: " + names[config.achievementTier - 1]);
+            saveConfig();
+        }
     }
 
     private void tickStats(MinecraftClient client) {
@@ -1347,7 +1467,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         statsTicks++;
         if (statsTicks >= config.statsChatInterval) {
             statsTicks = 0;
-            long seconds = Math.max(1, (System.currentTimeMillis() - sessionStarted) / 1000);
+            long seconds = Math.max(1, sessionElapsedMillis / 1000L);
             sendMessage(client, String.format(
                     "§b[PSH] §fSand: §e%d §7| §fRTP: §e%d §7| §fItems: §e%d §7| §fZeit: §e%ds",
                     statSand, statRtp, statItems, seconds));
@@ -1368,6 +1488,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void sendMessage(MinecraftClient client, String message) {
         if (client.player != null) client.player.sendMessage(Text.literal(message), false);
+        if (config.smartNotificationsEnabled) {
+            notificationText = message.replaceAll("§.", "");
+            notificationUntilMillis = System.currentTimeMillis() + 3_500L;
+        }
     }
 
     private void loadConfig() {

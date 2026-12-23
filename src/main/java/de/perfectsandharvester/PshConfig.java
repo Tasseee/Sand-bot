@@ -22,6 +22,18 @@ public class PshConfig {
     public boolean autoRtpEnabled = true;
     public boolean statsHudEnabled = true;
 
+    public int hudX = 8;
+    public int hudY = 8;
+    public int hudScalePercent = 100;
+    public boolean playerSafetyEnabled = true;
+    public boolean playerAutoRtp = true;
+    public int playerDetectionRadius = 12;
+    public boolean smartNotificationsEnabled = true;
+    public boolean performanceMonitorEnabled = true;
+    public boolean achievementsEnabled = true;
+    public boolean autoPauseOnDisconnect = true;
+    public int achievementTier = 0;
+
     public double dangerMobRadius = 6.0;
     public double creeperRange = 4.0;
     public double wardenRange = 12.0;
@@ -92,6 +104,11 @@ public class PshConfig {
         underwaterTimeoutTicks = clamp(underwaterTimeoutTicks, 20, 1200);
         shovelDurabilityThreshold = clamp(shovelDurabilityThreshold, 0, 100);
         statsChatInterval = clamp(statsChatInterval, 0, 72000);
+        hudX = clamp(hudX, 0, 2000);
+        hudY = clamp(hudY, 0, 1200);
+        hudScalePercent = clamp(hudScalePercent, 70, 150);
+        playerDetectionRadius = clamp(playerDetectionRadius, 4, 48);
+        achievementTier = clamp(achievementTier, 0, 6);
         orderMenuSlots = clamp(orderMenuSlots, 1, 54);
         orderNextPageSlot = clamp(orderNextPageSlot, 0, 53);
         orderDeliverButtonSlot = clamp(orderDeliverButtonSlot, 0, 53);

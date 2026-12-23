@@ -108,6 +108,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private BlockPos sandCacheCenter;
     private int sandCacheAge;
     private boolean sandCacheBuilt;
+    private long targetSelectedAtMillis;
+    private long targetApproachAtMillis;
     private final Map<BlockPos, Integer> blockedSandTargets = new HashMap<>();
     private final Map<String, RegionLearning> learnedRegions = new HashMap<>();
     private int learningChanges;
@@ -116,6 +118,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private BlockPos pathGoal;
     private int pathAge;
     private int pathIndex;
+    private int pathNoProgressTicks;
+    private int pathReplanCount;
+    private double lastWaypointDistance = Double.MAX_VALUE;
     private int stuckRecoveryCount;
     private float movementYawTarget = Float.NaN;
     private double movementDistanceHint;
@@ -311,6 +316,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void resetTracking() {
         stateTicks = scanTicks = sandStuckTicks = 0;
         targetSand = null;
+        targetSelectedAtMillis = 0L;
+        targetApproachAtMillis = 0L;
         lastMinedSandPos = null;
         movementYawTarget = Float.NaN;
         miningTarget = null;
@@ -1027,6 +1034,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return confirmed;
     }
 
+    private int getAvailableItemCapacity(ClientPlayerEntity player, ItemStack itemStack) {
+        int capacity = 0;
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack inventoryStack = player.getInventory().getStack(slot);
+            if (inventoryStack.isEmpty()) {
+                capacity += itemStack.getMaxCount();
+            } else if (ItemStack.areItemsAndComponentsEqual(inventoryStack, itemStack)) {
+                capacity += Math.max(0, inventoryStack.getMaxCount() - inventoryStack.getCount());
+            }
+        }
+        return capacity;
+    }
+
     private int countInventoryItem(ClientPlayerEntity player, Item item) {
         int count = 0;
         for (int slot = 0; slot < 36; slot++) {
@@ -1069,10 +1089,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
             float itemYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             double turnPenalty = Math.abs(normalizeAngle(itemYaw - player.getYaw())) / 180.0 * 2.5;
+            int availableCapacity = getAvailableItemCapacity(player, item.getStack());
+            if (availableCapacity <= 0) continue;
             double verticalPenalty = Math.abs(dy) * 1.1;
-            double sandPreference = item.getStack().isOf(Items.SAND) ? 0.0 : 1.5;
+            boolean limitedInventory = availableCapacity <= 16;
+            double sandPreference = item.getStack().isOf(Items.SAND)
+                    ? (limitedInventory ? -1.0 : 0.0) : (limitedInventory ? 3.0 : 1.5);
+            double capacityPenalty = item.getStack().getCount() > availableCapacity ? 1.0 : 0.0;
             double stackPreference = Math.min(1.5, Math.max(0, item.getStack().getCount() - 1) * 0.08);
-            double score = distance + turnPenalty + verticalPenalty + sandPreference - stackPreference;
+            double score = distance + turnPenalty + verticalPenalty
+                    + sandPreference + capacityPenalty - stackPreference;
             if (score < bestScore) {
                 bestScore = score;
                 nearest = item;
@@ -1127,13 +1153,17 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statSand++;
             sessionSand++;
             minedSinceLastPickupSweep++;
-            recordRegionOutcome(client, pending, true);
+            long approachMillis = targetApproachAtMillis > 0L
+                    ? Math.max(0L, targetApproachAtMillis - targetSelectedAtMillis) : -1L;
+            recordRegionOutcome(client, pending, true, approachMillis);
             rollbackRetryTarget = null;
             rollbackRetryCount = 0;
             checkAchievements(client);
             lastMinedSandPos = pending.toImmutable();
             refreshSandNeighborhood(client, pending, 5);
             targetSand = null;
+            targetSelectedAtMillis = 0L;
+            targetApproachAtMillis = 0L;
             pendingBreakTarget = null;
             pendingBreakInitialColumnCount = 0;
             pendingBreakStableTicks = 0;
@@ -1166,6 +1196,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             scanTicks = config.scanIntervalTicks;
             long scanStartedAt = System.nanoTime();
             targetSand = findNearestSand(client);
+            if (targetSand != null) {
+                targetSelectedAtMillis = System.currentTimeMillis();
+                targetApproachAtMillis = 0L;
+            }
             if (config.performanceMonitorEnabled) recordScanTime(System.nanoTime() - scanStartedAt);
             if (targetSand == null) {
                 stopMining(client);
@@ -1191,6 +1225,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (distance <= effectiveMiningRange) {
+            // Capture approach time separately from the time spent breaking the block.
+            if (targetApproachAtMillis == 0L) targetApproachAtMillis = System.currentTimeMillis();
             // Do not run anti-stuck while the player is already at a mining position.
             sandStuckTicks = 0;
             lastSandDistance = distance;
@@ -1255,6 +1291,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
                     if (client.world.getBlockState(blockToMine).isOf(Blocks.SAND)) {
                         targetSand = blockToMine.toImmutable();
+                        targetSelectedAtMillis = System.currentTimeMillis();
+                        targetApproachAtMillis = 0L;
                         if (!sandCache.contains(targetSand)) sandCache.add(targetSand);
                         sandAimFailureTicks = 0;
                     } else {
@@ -1262,6 +1300,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         if (sandAimFailureTicks >= 20) {
                             markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
                             targetSand = null;
+                            targetSelectedAtMillis = 0L;
+                            targetApproachAtMillis = 0L;
                             sandAimFailureTicks = 0;
                             clearPath();
                             stopMovement(client);
@@ -1375,26 +1415,52 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         // candidate: prefer blocks that can be mined from the current position.
         // Test a small ranked shortlist against the actual A* route before committing.
         // This avoids repeatedly walking toward sand that has no safe approach.
-        BlockPos[] rankedCandidates = {bestVisibleCluster, bestVisible, bestCluster, best};
-        Set<BlockPos> checkedCandidates = new HashSet<>();
-        for (BlockPos candidate : rankedCandidates) {
-            if (candidate == null || !checkedCandidates.add(candidate)) continue;
-            double candidateDistance = player.getEyePos().distanceTo(candidate.toCenterPos());
-            if (candidateDistance <= reach || hasReachableMiningApproach(client, candidate)) {
-                return candidate;
-            }
-            markSandTargetFailed(client, candidate, 80);
+        // Keep visibility/cluster preferences but compare real route lengths too.
+        // A slightly farther target can win when its safe path is much shorter.
+        List<SandCandidate> rankedCandidates = new ArrayList<>();
+        if (bestVisibleCluster != null) rankedCandidates.add(new SandCandidate(bestVisibleCluster, bestVisibleClusterScore - 3.0));
+        if (bestVisible != null) rankedCandidates.add(new SandCandidate(bestVisible, bestVisibleScore - 1.5));
+        if (bestCluster != null) rankedCandidates.add(new SandCandidate(bestCluster, bestClusterScore + 0.5));
+        if (best != null) rankedCandidates.add(new SandCandidate(best, bestScore + 1.5));
+
+        Map<BlockPos, Double> candidateBaseScores = new HashMap<>();
+        for (SandCandidate candidate : rankedCandidates) {
+            candidateBaseScores.merge(candidate.pos, candidate.baseScore, Math::min);
         }
-        return null;
+
+        BlockPos chosen = null;
+        double chosenRouteScore = Double.MAX_VALUE;
+        int checked = 0;
+        for (Map.Entry<BlockPos, Double> candidateEntry : candidateBaseScores.entrySet()) {
+            if (checked++ >= 8) break;
+            BlockPos candidate = candidateEntry.getKey();
+            double routeCost = getMiningApproachPathCost(client, candidate);
+            if (!Double.isFinite(routeCost)) {
+                markSandTargetFailed(client, candidate, 80);
+                continue;
+            }
+            double routeScore = candidateEntry.getValue() + routeCost * 0.30;
+            if (routeScore < chosenRouteScore) {
+                chosenRouteScore = routeScore;
+                chosen = candidate;
+            }
+        }
+        return chosen;
     }
 
-    private boolean hasReachableMiningApproach(MinecraftClient client, BlockPos sandPos) {
+    private double getMiningApproachPathCost(MinecraftClient client, BlockPos sandPos) {
         ClientPlayerEntity player = client.player;
+        double eyeDistance = player.getEyePos().distanceTo(sandPos.toCenterPos());
+        if (eyeDistance <= player.getBlockInteractionRange() && canSeeSandBlock(client, sandPos)) return 0.0;
+
         BlockPos standPosition = findStandPosition(client, sandPos.toCenterPos(), config.miningRange);
-        if (standPosition == null) return false;
+        if (standPosition == null) return Double.POSITIVE_INFINITY;
         BlockPos currentPosition = player.getBlockPos();
-        if (currentPosition.equals(standPosition)) return true;
-        return !findPath(client, currentPosition, standPosition).isEmpty();
+        if (currentPosition.equals(standPosition)) return 0.0;
+
+        List<BlockPos> path = findPath(client, currentPosition, standPosition);
+        if (path.isEmpty()) return Double.POSITIVE_INFINITY;
+        return path.size();
     }
 
     private BlockPos findSnowCover(MinecraftClient client, BlockPos sandPos) {
@@ -1504,6 +1570,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pathGoal = null;
         pathAge = 0;
         pathIndex = 0;
+        pathNoProgressTicks = 0;
+        pathReplanCount = 0;
+        lastWaypointDistance = Double.MAX_VALUE;
         movementYawTarget = Float.NaN;
         movementDistanceHint = 0.0;
     }
@@ -1557,12 +1626,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         movementDistanceHint = remainingPathDistance(player);
 
+        int previousPathIndex = pathIndex;
         while (pathIndex < currentPath.size()) {
             BlockPos waypoint = currentPath.get(pathIndex);
             double dx = waypoint.getX() + 0.5 - player.getX();
             double dz = waypoint.getZ() + 0.5 - player.getZ();
             if (dx * dx + dz * dz > 0.55 * 0.55) break;
             pathIndex++;
+        }
+        if (pathIndex != previousPathIndex) {
+            pathNoProgressTicks = 0;
+            lastWaypointDistance = Double.MAX_VALUE;
+            pathReplanCount = 0;
         }
 
         if (pathIndex >= currentPath.size()) {
@@ -1577,9 +1652,42 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         BlockPos waypoint = currentPath.get(pathIndex);
-        walkTowardDirection(client,
-                waypoint.getX() + 0.5 - player.getX(),
-                waypoint.getZ() + 0.5 - player.getZ());
+        double waypointDx = waypoint.getX() + 0.5 - player.getX();
+        double waypointDz = waypoint.getZ() + 0.5 - player.getZ();
+        double waypointDistance = Math.hypot(waypointDx, waypointDz);
+        float wantedYaw = (float) Math.toDegrees(Math.atan2(-waypointDx, waypointDz));
+        boolean facingWaypoint = Math.abs(normalizeAngle(wantedYaw - player.getYaw())) <= 12.0f;
+
+        if (facingWaypoint && lastWaypointDistance < Double.MAX_VALUE
+                && waypointDistance >= lastWaypointDistance - 0.035) {
+            pathNoProgressTicks++;
+        } else {
+            pathNoProgressTicks = 0;
+        }
+        lastWaypointDistance = waypointDistance;
+
+        if (pathNoProgressTicks >= 36) {
+            pathNoProgressTicks = 0;
+            pathReplanCount++;
+            currentPath = List.of();
+            pathGoal = null;
+            pathAge = 0;
+            pathIndex = 0;
+            lastWaypointDistance = Double.MAX_VALUE;
+            stopMovement(client);
+
+            if (pathReplanCount >= 2 && targetSand != null) {
+                markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
+                targetSand = null;
+                targetSelectedAtMillis = 0L;
+                targetApproachAtMillis = 0L;
+                sandStuckTicks = 0;
+                pathReplanCount = 0;
+            }
+            return;
+        }
+
+        walkTowardDirection(client, waypointDx, waypointDz);
     }
 
     private boolean isPathStepStillValid(MinecraftClient client, BlockPos from, BlockPos to) {
@@ -1992,19 +2100,23 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private int getAdaptivePickupBatchSize(ClientPlayerEntity player) {
-        int freeCapacitySlots = 0;
+        int emptySlots = 0;
+        int partialSandStacks = 0;
         for (int slot = 0; slot < 36; slot++) {
             ItemStack stack = player.getInventory().getStack(slot);
             if (stack.isEmpty()) {
-                freeCapacitySlots++;
+                emptySlots++;
             } else if (stack.isOf(Items.SAND) && stack.getCount() < stack.getMaxCount()) {
-                freeCapacitySlots++;
+                partialSandStacks++;
             }
         }
 
-        if (player.getHungerManager().getFoodLevel() <= Math.max(6, config.sprintFoodThreshold)) return 2;
-        if (freeCapacitySlots <= 3) return 2;
-        if (freeCapacitySlots <= 7) return 3;
+        int usableSandSlots = emptySlots + partialSandStacks;
+        int foodLevel = player.getHungerManager().getFoodLevel();
+        if (foodLevel <= Math.max(6, config.sprintFoodThreshold)) return 2;
+        if (usableSandSlots <= 1) return 1;
+        if (usableSandSlots <= 3) return 2;
+        if (usableSandSlots <= 6) return 3;
         return BLOCKS_PER_PICKUP_SWEEP;
     }
 
@@ -2015,7 +2127,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private String learningRegionKey(MinecraftClient client, BlockPos pos) {
         return client.world.getRegistryKey().getValue() + ":"
-                + Math.floorDiv(pos.getX(), 8) + ":" + Math.floorDiv(pos.getZ(), 8);
+                + Math.floorDiv(pos.getX(), 8) + ":" + Math.floorDiv(pos.getY(), 8)
+                + ":" + Math.floorDiv(pos.getZ(), 8);
     }
 
     private double getRegionLearningPenalty(MinecraftClient client, BlockPos pos) {
@@ -2024,14 +2137,26 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         long ageMillis = Math.max(0L, System.currentTimeMillis() - region.updatedAt);
         double freshness = Math.max(0.0, 1.0 - ageMillis / (14.0 * 24.0 * 60.0 * 60.0 * 1000.0));
         double outcome = region.failures * 0.75 - region.successes * 0.12;
-        return Math.max(-1.0, Math.min(5.0, outcome * freshness));
+        double approachPenalty = region.approachSamples > 0
+                ? Math.min(2.0, Math.max(0.0, region.averageApproachMillis / 1_000.0 - 1.0) * 0.18)
+                : 0.0;
+        return Math.max(-1.0, Math.min(6.5, (outcome + approachPenalty) * freshness));
     }
 
     private void recordRegionOutcome(MinecraftClient client, BlockPos pos, boolean success) {
+        recordRegionOutcome(client, pos, success, -1L);
+    }
+
+    private void recordRegionOutcome(MinecraftClient client, BlockPos pos, boolean success, long approachMillis) {
         String key = learningRegionKey(client, pos);
         RegionLearning region = learnedRegions.computeIfAbsent(key, ignored -> new RegionLearning());
         if (success) {
             region.successes = Math.min(1000, region.successes + 1);
+            if (approachMillis >= 0L) {
+                int nextSamples = Math.min(1000, region.approachSamples + 1);
+                region.averageApproachMillis += (approachMillis - region.averageApproachMillis) / nextSamples;
+                region.approachSamples = nextSamples;
+            }
         } else {
             region.failures = Math.min(1000, region.failures + 1);
         }
@@ -2265,7 +2390,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static class RegionLearning {
         int successes;
         int failures;
+        int approachSamples;
+        double averageApproachMillis;
         long updatedAt;
+    }
+
+    private static final class SandCandidate {
+        private final BlockPos pos;
+        private final double baseScore;
+
+        private SandCandidate(BlockPos pos, double baseScore) {
+            this.pos = pos;
+            this.baseScore = baseScore;
+        }
     }
 
     private static final class PathNode {

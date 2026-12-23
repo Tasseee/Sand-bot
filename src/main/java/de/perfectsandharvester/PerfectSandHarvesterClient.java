@@ -1197,20 +1197,33 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 return;
             }
 
-            if (!turnTowardBlock(player, targetSand)) {
+            // Snow layers directly above a sand block are a separate mine target.
+            // Clear the cover first, then the next tick naturally resumes on the sand.
+            BlockPos snowCover = findSnowCover(client, targetSand);
+            BlockPos aimTarget = snowCover != null ? snowCover : targetSand;
+            if (!turnTowardBlock(player, aimTarget)) {
                 stopMining(client);
                 return;
             }
 
             if (client.interactionManager != null) {
                 var raycast = player.raycast(player.getBlockInteractionRange(), 1.0f, false);
-                if (!(raycast instanceof BlockHitResult blockHit)
-                        || !blockHit.getBlockPos().equals(targetSand)) {
+                if (!(raycast instanceof BlockHitResult blockHit)) {
+                    stopMining(client);
+                    sandAimFailureTicks++;
+                    return;
+                }
+
+                BlockPos blockToMine = blockHit.getBlockPos();
+                boolean hitSandTarget = blockToMine.equals(targetSand);
+                boolean hitSnowCover = snowCover != null && blockToMine.equals(snowCover)
+                        && client.world.getBlockState(blockToMine).isOf(Blocks.SNOW);
+
+                if (!hitSandTarget && !hitSnowCover) {
                     stopMining(client);
 
-                    if (raycast instanceof BlockHitResult otherHit
-                            && client.world.getBlockState(otherHit.getBlockPos()).isOf(Blocks.SAND)) {
-                        targetSand = otherHit.getBlockPos().toImmutable();
+                    if (client.world.getBlockState(blockToMine).isOf(Blocks.SAND)) {
+                        targetSand = blockToMine.toImmutable();
                         if (!sandCache.contains(targetSand)) sandCache.add(targetSand);
                         sandAimFailureTicks = 0;
                     } else {
@@ -1231,16 +1244,17 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 }
 
                 sandAimFailureTicks = 0;
-                if (!targetSand.equals(miningTarget)) {
+                if (!blockToMine.equals(miningTarget)) {
                     stopMining(client);
-                    miningTargetInitialColumnCount = countSandColumn(client.world, targetSand);
-                    if (!client.interactionManager.attackBlock(targetSand, blockHit.getSide())) {
+                    miningTargetInitialColumnCount = hitSandTarget
+                            ? countSandColumn(client.world, targetSand) : 0;
+                    if (!client.interactionManager.attackBlock(blockToMine, blockHit.getSide())) {
                         miningTargetInitialColumnCount = 0;
                         return;
                     }
-                    miningTarget = targetSand.toImmutable();
+                    miningTarget = blockToMine.toImmutable();
                 }
-                client.interactionManager.updateBlockBreakingProgress(targetSand, blockHit.getSide());
+                client.interactionManager.updateBlockBreakingProgress(blockToMine, blockHit.getSide());
             }
         } else {
             stopMining(client);
@@ -1330,6 +1344,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (bestVisible != null) return bestVisible;
         if (bestCluster != null) return bestCluster;
         return best;
+    }
+
+    private BlockPos findSnowCover(MinecraftClient client, BlockPos sandPos) {
+        // Snow layers sit in the block cell immediately above the supporting sand.
+        // Return only an actual snow-layer block; powder snow is intentionally not
+        // treated as a shovel-breakable cover.
+        BlockPos above = sandPos.up();
+        return client.world.getBlockState(above).isOf(Blocks.SNOW) ? above : null;
     }
 
     private boolean canSeeSandBlock(MinecraftClient client, BlockPos pos) {

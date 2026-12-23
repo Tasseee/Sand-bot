@@ -1129,8 +1129,23 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 }
                 rollbackRetryCount++;
                 int retryPause = Math.min(20, 6 + rollbackRetryCount * 4);
-                targetSand = pending;
-                if (!sandCache.contains(pending)) sandCache.add(pending);
+                boolean abandonRolledBackTarget = rollbackRetryCount >= 3;
+                if (abandonRolledBackTarget) {
+                    // Repeated server rollbacks indicate that this target is not
+                    // currently reliable. Cool it down and continue with another block.
+                    markSandTargetFailed(client, pending, FAILED_SAND_TARGET_COOLDOWN_TICKS);
+                    targetSand = null;
+                    targetSelectedAtMillis = 0L;
+                    targetApproachAtMillis = 0L;
+                    rollbackRetryTarget = null;
+                    rollbackRetryCount = 0;
+                    scanTicks = 0;
+                    clearPath();
+                    sendMessage(client, "§eSand-Ziel nach wiederholtem Server-Rollback übersprungen");
+                } else {
+                    targetSand = pending;
+                    if (!sandCache.contains(pending)) sandCache.add(pending);
+                }
                 pendingBreakTarget = null;
                 pendingBreakInitialColumnCount = 0;
                 pendingBreakStableTicks = 0;

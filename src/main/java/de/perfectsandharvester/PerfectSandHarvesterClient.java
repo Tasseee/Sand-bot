@@ -71,6 +71,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final int MAX_PICKUP_SWEEP_TICKS = 160;
     private static final int BREAK_CONFIRMATION_TICKS = 7;
     private static final int NEXT_TARGET_SCAN_DELAY_TICKS = 1;
+    private static final int FAILED_SAND_TARGET_COOLDOWN_TICKS = 240;
+    private static final int MAX_LEARNED_REGIONS = 256;
 
     private static KeyBinding toggleKey;
     private static KeyBinding settingsKey;
@@ -106,6 +108,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private BlockPos sandCacheCenter;
     private int sandCacheAge;
     private boolean sandCacheBuilt;
+    private final Map<BlockPos, Integer> blockedSandTargets = new HashMap<>();
+    private final Map<String, RegionLearning> learnedRegions = new HashMap<>();
+    private int learningChanges;
+    private long lastLearningSaveMillis;
     private List<BlockPos> currentPath = List.of();
     private BlockPos pathGoal;
     private int pathAge;
@@ -161,6 +167,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadConfig();
         loadStats();
+        loadLearning();
         config.achievementTier = Math.max(config.achievementTier, earnedAchievementTier(statSand));
         saveConfig();
 
@@ -234,6 +241,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 state = State.IDLE;
                 resetTracking();
                 saveStats();
+                saveLearning();
             }
             return;
         }
@@ -261,6 +269,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         tickBlockedItems();
+        tickBlockedSandTargets();
+        tickLearningPersistence();
         tickStats(client);
 
         switch (state) {
@@ -292,6 +302,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             resetTracking();
             releaseAllKeys(client);
             saveStats();
+            saveLearning();
             playSound(client, 0.75f);
             sendMessage(client, "§cPerfect Sand Harvester: AUS");
         }
@@ -320,6 +331,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pickupSweepActive = false;
         blockedItemIds.clear();
         blockedItemClearTicks = 0;
+        blockedSandTargets.clear();
         lastHealth = -1.0f;
         underwaterTicks = pauseTicks = 0;
         modSetYawLastTick = false;
@@ -425,7 +437,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
         // Mine a small batch first, then make one pickup pass through nearby drops.
         // This avoids interrupting the mining rhythm for every single item entity.
-        if (!pickupSweepActive && minedSinceLastPickupSweep >= BLOCKS_PER_PICKUP_SWEEP) {
+        int adaptivePickupBatchSize = getAdaptivePickupBatchSize(player);
+        if (!pickupSweepActive && minedSinceLastPickupSweep >= adaptivePickupBatchSize) {
             pickupSweepActive = true;
             pickupSweepCollectedTargets = 0;
             pickupSweepTicks = 0;
@@ -1114,6 +1127,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statSand++;
             sessionSand++;
             minedSinceLastPickupSweep++;
+            recordRegionOutcome(client, pending, true);
             rollbackRetryTarget = null;
             rollbackRetryCount = 0;
             checkAchievements(client);
@@ -1156,6 +1170,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (targetSand == null) {
                 stopMining(client);
                 stopMovement(client);
+                if (hasTemporarilyBlockedSand(client)) {
+                    // Every currently known block has a temporary failure cooldown.
+                    // Wait for those short cooldowns instead of starting an unnecessary RTP.
+                    scanTicks = 10;
+                    return;
+                }
                 triggerRtp(client, "Kein Sand in Reichweite");
                 return;
             }
@@ -1240,6 +1260,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                     } else {
                         sandAimFailureTicks++;
                         if (sandAimFailureTicks >= 20) {
+                            markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
                             sandCache.remove(targetSand);
                             targetSand = null;
                             sandAimFailureTicks = 0;
@@ -1305,13 +1326,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 iterator.remove();
                 continue;
             }
+            if (blockedSandTargets.containsKey(candidate)) continue;
 
             Vec3d toCandidate = candidate.toCenterPos().subtract(player.getEyePos());
             double distance = toCandidate.length();
             float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
             double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 4.0;
             double verticalPenalty = Math.abs(toCandidate.y) * 0.35;
-            double score = distance + turnPenalty + verticalPenalty;
+            double learnedPenalty = getRegionLearningPenalty(client, candidate);
+            double score = distance + turnPenalty + verticalPenalty + learnedPenalty;
             if (score < bestScore) {
                 bestScore = score;
                 best = candidate;
@@ -1329,7 +1352,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
             if (nearLastMined) {
                 double localScore = distance + turnPenalty * 0.65
-                        + verticalPenalty + clusterDistance * 0.55;
+                        + verticalPenalty + clusterDistance * 0.55 + learnedPenalty;
                 if (localScore < bestClusterScore) {
                     bestClusterScore = localScore;
                     bestCluster = candidate;
@@ -1351,10 +1374,29 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         // A visible nearby block is more reliable than an occluded cluster
         // candidate: prefer blocks that can be mined from the current position.
-        if (bestVisibleCluster != null) return bestVisibleCluster;
-        if (bestVisible != null) return bestVisible;
-        if (bestCluster != null) return bestCluster;
-        return best;
+        // Test a small ranked shortlist against the actual A* route before committing.
+        // This avoids repeatedly walking toward sand that has no safe approach.
+        BlockPos[] rankedCandidates = {bestVisibleCluster, bestVisible, bestCluster, best};
+        Set<BlockPos> checkedCandidates = new HashSet<>();
+        for (BlockPos candidate : rankedCandidates) {
+            if (candidate == null || !checkedCandidates.add(candidate)) continue;
+            double candidateDistance = player.getEyePos().distanceTo(candidate.toCenterPos());
+            if (candidateDistance <= reach || hasReachableMiningApproach(client, candidate)) {
+                return candidate;
+            }
+            markSandTargetFailed(client, candidate, 80);
+            sandCache.remove(candidate);
+        }
+        return null;
+    }
+
+    private boolean hasReachableMiningApproach(MinecraftClient client, BlockPos sandPos) {
+        ClientPlayerEntity player = client.player;
+        BlockPos standPosition = findStandPosition(client, sandPos.toCenterPos(), config.miningRange);
+        if (standPosition == null) return false;
+        BlockPos currentPosition = player.getBlockPos();
+        if (currentPosition.equals(standPosition)) return true;
+        return !findPath(client, currentPosition, standPosition).isEmpty();
     }
 
     private BlockPos findSnowCover(MinecraftClient client, BlockPos sandPos) {
@@ -1432,7 +1474,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void handleStuckRecovery(MinecraftClient client, String targetName) {
         stopMovement(client);
         stopMining(client);
-        if (targetSand != null) sandCache.remove(targetSand);
+        if (targetSand != null) {
+            markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
+            sandCache.remove(targetSand);
+        }
         targetSand = null;
         clearItemTarget();
         sandStuckTicks = 0;
@@ -1483,6 +1528,27 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             return;
         }
 
+        boolean pathInvalidated = false;
+        if (pathGoal != null && pathGoal.equals(goal) && !currentPath.isEmpty()) {
+            BlockPos previous = player.getBlockPos();
+            int checkEnd = Math.min(currentPath.size(), pathIndex + 3);
+            for (int i = pathIndex; i < checkEnd; i++) {
+                BlockPos waypoint = currentPath.get(i);
+                if (!isPathNode(client, waypoint) || !isPathStepStillValid(client, previous, waypoint)) {
+                    pathInvalidated = true;
+                    break;
+                }
+                previous = waypoint;
+            }
+        }
+
+        if (pathInvalidated) {
+            currentPath = List.of();
+            pathGoal = null;
+            pathAge = 0;
+            pathIndex = 0;
+        }
+
         if (pathGoal == null || !pathGoal.equals(goal) || pathAge <= 0 || pathIndex >= currentPath.size()) {
             currentPath = findPath(client, player.getBlockPos(), goal);
             pathGoal = goal;
@@ -1517,6 +1583,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         walkTowardDirection(client,
                 waypoint.getX() + 0.5 - player.getX(),
                 waypoint.getZ() + 0.5 - player.getZ());
+    }
+
+    private boolean isPathStepStillValid(MinecraftClient client, BlockPos from, BlockPos to) {
+        int dx = to.getX() - from.getX();
+        int dz = to.getZ() - from.getZ();
+        if (Math.abs(dx) > 1 || Math.abs(dz) > 1
+                || Math.abs(to.getY() - from.getY()) > 1) return false;
+        if (dx != 0 && dz != 0) {
+            BlockPos sideX = new BlockPos(from.getX() + dx, to.getY(), from.getZ());
+            BlockPos sideZ = new BlockPos(from.getX(), to.getY(), from.getZ() + dz);
+            return isPathNode(client, sideX) && isPathNode(client, sideZ);
+        }
+        return true;
     }
 
     private double remainingPathDistance(ClientPlayerEntity player) {
@@ -1893,6 +1972,125 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         } else blockedItemClearTicks--;
     }
 
+    private void tickBlockedSandTargets() {
+        blockedSandTargets.replaceAll((pos, ticks) -> ticks - 1);
+        blockedSandTargets.values().removeIf(ticks -> ticks == null || ticks <= 0);
+    }
+
+    private boolean hasTemporarilyBlockedSand(MinecraftClient client) {
+        for (BlockPos pos : blockedSandTargets.keySet()) {
+            if (client.world.getBlockState(pos).isOf(Blocks.SAND)) return true;
+        }
+        return false;
+    }
+
+    private void markSandTargetFailed(MinecraftClient client, BlockPos pos, int cooldownTicks) {
+        if (pos == null) return;
+        BlockPos immutable = pos.toImmutable();
+        blockedSandTargets.put(immutable, Math.max(20, cooldownTicks));
+        recordRegionOutcome(client, immutable, false);
+    }
+
+    private int getAdaptivePickupBatchSize(ClientPlayerEntity player) {
+        int freeCapacitySlots = 0;
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack stack = player.getInventory().getStack(slot);
+            if (stack.isEmpty()) {
+                freeCapacitySlots++;
+            } else if (stack.isOf(Items.SAND) && stack.getCount() < stack.getMaxCount()) {
+                freeCapacitySlots++;
+            }
+        }
+
+        if (player.getHungerManager().getFoodLevel() <= Math.max(6, config.sprintFoodThreshold)) return 2;
+        if (freeCapacitySlots <= 3) return 2;
+        if (freeCapacitySlots <= 7) return 3;
+        return BLOCKS_PER_PICKUP_SWEEP;
+    }
+
+    private void tickLearningPersistence() {
+        if (learningChanges <= 0) return;
+        if (System.currentTimeMillis() - lastLearningSaveMillis >= 15_000L) saveLearning();
+    }
+
+    private String learningRegionKey(MinecraftClient client, BlockPos pos) {
+        return client.world.getRegistryKey().getValue() + ":"
+                + Math.floorDiv(pos.getX(), 8) + ":" + Math.floorDiv(pos.getZ(), 8);
+    }
+
+    private double getRegionLearningPenalty(MinecraftClient client, BlockPos pos) {
+        RegionLearning region = learnedRegions.get(learningRegionKey(client, pos));
+        if (region == null) return 0.0;
+        long ageMillis = Math.max(0L, System.currentTimeMillis() - region.updatedAt);
+        double freshness = Math.max(0.0, 1.0 - ageMillis / (14.0 * 24.0 * 60.0 * 60.0 * 1000.0));
+        double outcome = region.failures * 0.75 - region.successes * 0.12;
+        return Math.max(-1.0, Math.min(5.0, outcome * freshness));
+    }
+
+    private void recordRegionOutcome(MinecraftClient client, BlockPos pos, boolean success) {
+        String key = learningRegionKey(client, pos);
+        RegionLearning region = learnedRegions.computeIfAbsent(key, ignored -> new RegionLearning());
+        if (success) {
+            region.successes = Math.min(1000, region.successes + 1);
+        } else {
+            region.failures = Math.min(1000, region.failures + 1);
+        }
+        region.updatedAt = System.currentTimeMillis();
+        learningChanges++;
+        pruneLearningRegions();
+        if (learningChanges >= 12) saveLearning();
+    }
+
+    private void pruneLearningRegions() {
+        learnedRegions.entrySet().removeIf(entry -> entry.getKey() == null || entry.getValue() == null);
+        while (learnedRegions.size() > MAX_LEARNED_REGIONS) {
+            String oldestKey = null;
+            long oldestTimestamp = Long.MAX_VALUE;
+            for (Map.Entry<String, RegionLearning> entry : learnedRegions.entrySet()) {
+                long updatedAt = entry.getValue().updatedAt;
+                if (updatedAt < oldestTimestamp) {
+                    oldestTimestamp = updatedAt;
+                    oldestKey = entry.getKey();
+                }
+            }
+            if (oldestKey == null) break;
+            learnedRegions.remove(oldestKey);
+        }
+    }
+
+    private void loadLearning() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-learning.json");
+        try {
+            if (Files.exists(path)) {
+                LearningData loaded = GSON.fromJson(Files.readString(path), LearningData.class);
+                if (loaded != null && loaded.regions != null) {
+                    learnedRegions.clear();
+                    learnedRegions.putAll(loaded.regions);
+                    pruneLearningRegions();
+                }
+            }
+        } catch (Exception ignored) {
+            learnedRegions.clear();
+            // Learning is optional and must never prevent the mod from starting.
+        }
+        lastLearningSaveMillis = System.currentTimeMillis();
+    }
+
+    private void saveLearning() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-learning.json");
+        try {
+            Files.createDirectories(path.getParent());
+            pruneLearningRegions();
+            LearningData data = new LearningData();
+            data.regions.putAll(learnedRegions);
+            Files.writeString(path, GSON.toJson(data));
+            learningChanges = 0;
+            lastLearningSaveMillis = System.currentTimeMillis();
+        } catch (Exception ignored) {
+            // Learning data is optional; a write failure must not stop farming.
+        }
+    }
+
     private void renderHud(DrawContext context, RenderTickCounter tickCounter) {
         MinecraftClient client = MinecraftClient.getInstance();
         if (!config.statsHudEnabled || client.player == null) return;
@@ -2058,6 +2256,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         long sand;
         long rtp;
         long items;
+    }
+
+    private static class LearningData {
+        Map<String, RegionLearning> regions = new HashMap<>();
+    }
+
+    private static class RegionLearning {
+        int successes;
+        int failures;
+        long updatedAt;
     }
 
     private static final class PathNode {

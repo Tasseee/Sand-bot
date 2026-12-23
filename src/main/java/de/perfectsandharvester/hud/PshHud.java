@@ -94,7 +94,7 @@ public final class PshHud {
 
     private void drawStatus(DrawContext c, TextRenderer f, int accent, float transition, float time) {
         int x = X + PAD, y = Y + 30;
-        c.fill(x, y, x + INNER, y + 14, 0x332FFFFFF);
+        c.fill(x, y, x + INNER, y + 14, 0x332F3442);
         c.fill(x, y, x + INNER, y + 1, fade(accent, .55f));
         int start = x + (INNER - f.getWidth(status.label) - 10) / 2;
         if (status != HudStatus.PAUSED) {

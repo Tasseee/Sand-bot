@@ -68,6 +68,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int BLOCKS_PER_PICKUP_SWEEP = 4;
     private static final int MAX_ITEM_TARGETS_PER_SWEEP = 5;
+    private static final int BREAK_CONFIRMATION_TICKS = 7;
+    private static final int NEXT_TARGET_SCAN_DELAY_TICKS = 1;
 
     private static KeyBinding toggleKey;
     private static KeyBinding settingsKey;
@@ -1070,7 +1072,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 return;
             }
 
-            if (++pendingBreakStableTicks < 12) {
+            if (++pendingBreakStableTicks < BREAK_CONFIRMATION_TICKS) {
                 stopMovement(client);
                 return;
             }
@@ -1092,6 +1094,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             lastSandDistance = Double.MAX_VALUE;
             stuckRecoveryCount = 0;
             clearPath();
+            // The block is confirmed. Start looking for the next nearby target
+            // almost immediately rather than waiting the full scan interval.
+            scanTicks = Math.min(scanTicks, NEXT_TARGET_SCAN_DELAY_TICKS);
             return;
         }
 
@@ -1587,6 +1592,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return 0;
     }
 
+    private float smoothTurnStep(float delta, float maxStep, float minStep, float gain) {
+        if (Math.abs(delta) < 0.001f) return 0.0f;
+        float magnitude = Math.min(maxStep, Math.max(minStep, Math.abs(delta) * gain));
+        return Math.copySign(Math.min(Math.abs(delta), magnitude), delta);
+    }
+
     private boolean turnTowardBlock(ClientPlayerEntity player, BlockPos pos) {
         Vec3d difference = Vec3d.ofCenter(pos).subtract(player.getEyePos());
         double length = difference.length();
@@ -1597,8 +1608,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         float yawDelta = normalizeAngle(targetYaw - player.getYaw());
         float pitchDelta = targetPitch - player.getPitch();
 
-        float yawStep = Math.max(-5.0f, Math.min(5.0f, yawDelta));
-        float pitchStep = Math.max(-4.0f, Math.min(4.0f, pitchDelta));
+        float yawStep = smoothTurnStep(yawDelta, 8.0f, 0.65f, 0.28f);
+        float pitchStep = smoothTurnStep(pitchDelta, 6.0f, 0.55f, 0.28f);
         player.setYaw(player.getYaw() + yawStep);
         player.setPitch(Math.max(-90.0f, Math.min(90.0f, player.getPitch() + pitchStep)));
 
@@ -1648,13 +1659,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         movementYawTarget = chosenYaw;
         float yawDifference = normalizeAngle(chosenYaw - player.getYaw());
-        float turnStep = Math.max(-5.0f, Math.min(5.0f, yawDifference));
+        float turnStep = smoothTurnStep(yawDifference, 7.0f, 0.55f, 0.26f);
         player.setYaw(player.getYaw() + turnStep);
         lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
 
+        // Re-check the remaining angle after the eased camera step.
+        float remainingYaw = normalizeAngle(chosenYaw - player.getYaw());
         // Do not walk sideways while the camera is still turning toward the route.
-        if (Math.abs(yawDifference) > 12.0f) {
+        if (Math.abs(remainingYaw) > 10.0f) {
             stopMovement(client);
             return;
         }

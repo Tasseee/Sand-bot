@@ -971,12 +971,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (itemStuckTicks > config.maxStuckTicks) {
-            if (config.antiStuckEnabled) {
-                handleStuckRecovery(client, "Item-Aufheben");
-            } else {
-                blockedItemIds.add(target.getId());
-                clearItemTarget();
-            }
+            // An unreachable drop is an item-level problem, not a reason to
+            // consume the global anti-stuck retries or pause the whole farm.
+            // Skip this entity for the normal blocked-item cooldown and resume.
+            blockedItemIds.add(target.getId());
+            clearItemTarget();
+            clearPath();
+            stopMovement(client);
             return false;
         }
 

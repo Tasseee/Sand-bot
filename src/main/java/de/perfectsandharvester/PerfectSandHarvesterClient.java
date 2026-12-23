@@ -937,12 +937,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         pendingItemCount = Math.max(pendingItemCount, target.getStack().getCount());
         reconcilePickupInventory(player);
+        // If the server has already applied the pickup but the entity remains
+        // visible for a moment, release it immediately instead of waiting on a ghost.
+        if (pendingPickupItem != null && pendingItemCount <= 0) {
+            clearItemTarget();
+            return false;
+        }
 
         double distance = Math.sqrt(player.squaredDistanceTo(target));
-        if (distance <= 0.8) {
+        if (distance <= 0.95) {
             stopMovement(client);
             itemPickupWaitTicks++;
-            if (itemPickupWaitTicks > 35) {
+            if (itemPickupWaitTicks > 20) {
                 blockedItemIds.add(target.getId());
                 clearItemTarget();
                 return false;
@@ -1034,8 +1040,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
             float itemYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             double turnPenalty = Math.abs(normalizeAngle(itemYaw - player.getYaw())) / 180.0 * 2.5;
-            double verticalPenalty = Math.abs(dy) * 0.6;
-            double score = distance + turnPenalty + verticalPenalty;
+            double verticalPenalty = Math.abs(dy) * 1.1;
+            double sandPreference = item.getStack().isOf(Items.SAND) ? 0.0 : 1.5;
+            double stackPreference = Math.min(1.5, Math.max(0, item.getStack().getCount() - 1) * 0.08);
+            double score = distance + turnPenalty + verticalPenalty + sandPreference - stackPreference;
             if (score < bestScore) {
                 bestScore = score;
                 nearest = item;
@@ -1128,7 +1136,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             sandAimFailureTicks = 0;
         }
 
-        double distance = Math.sqrt(player.squaredDistanceTo(targetSand.toCenterPos()));
+        // Interaction reach is measured from the eyes, not from the feet.
+        double distance = player.getEyePos().distanceTo(targetSand.toCenterPos());
         double effectiveMiningRange = config.miningRange;
         if (client.interactionManager != null) {
             effectiveMiningRange = Math.min(effectiveMiningRange,
@@ -1153,6 +1162,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 handleStuckRecovery(client, "Sand-Ziel");
             } else {
                 stopMining(client);
+                if (targetSand != null) sandCache.remove(targetSand);
                 targetSand = null;
                 sandStuckTicks = 0;
                 lastSandDistance = Double.MAX_VALUE;
@@ -1300,9 +1310,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
         }
 
+        // A visible nearby block is more reliable than an occluded cluster
+        // candidate: prefer blocks that can be mined from the current position.
         if (bestVisibleCluster != null) return bestVisibleCluster;
+        if (bestVisible != null) return bestVisible;
         if (bestCluster != null) return bestCluster;
-        return bestVisible != null ? bestVisible : best;
+        return best;
     }
 
     private boolean canSeeSandBlock(MinecraftClient client, BlockPos pos) {
@@ -1414,14 +1427,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         BlockPos goal = findStandPosition(client, target, stopRange);
         if (goal == null) {
-            walkTowardDirection(client, target.x - player.getX(), target.z - player.getZ());
+            // No safe standing position was found. Do not blindly walk through
+            // obstacles; let the stuck recovery logic choose another target.
+            stopMovement(client);
             return;
         }
 
         if (pathGoal == null || !pathGoal.equals(goal) || pathAge <= 0 || pathIndex >= currentPath.size()) {
             currentPath = findPath(client, player.getBlockPos(), goal);
             pathGoal = goal;
-            pathAge = 12;
+            pathAge = currentPath.isEmpty() ? 3 : 12;
             pathIndex = 0;
         } else {
             pathAge--;
@@ -1436,7 +1451,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (pathIndex >= currentPath.size()) {
-            walkTowardDirection(client, target.x - player.getX(), target.z - player.getZ());
+            // An empty path is normal only when we already occupy the goal block.
+            // Otherwise wait for a fresh path calculation instead of walking through walls.
+            if (player.getBlockPos().equals(goal)) {
+                walkTowardDirection(client, target.x - player.getX(), target.z - player.getZ());
+            } else {
+                stopMovement(client);
+            }
             return;
         }
 
@@ -1643,8 +1664,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             // Small hysteresis: keep a previously chosen safe direction when its
             // score is almost as good, rather than switching left/right each tick.
             if (Float.isFinite(movementYawTarget)
-                    && Math.abs(normalizeAngle(candidate - movementYawTarget)) <= 10.0f) {
-                score -= 4.0;
+                    && Math.abs(normalizeAngle(candidate - movementYawTarget)) <= 14.0f) {
+                score -= 7.0;
             }
             if (score < bestDirectionScore) {
                 bestDirectionScore = score;

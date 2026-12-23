@@ -1,0 +1,1006 @@
+package de.perfectsandharvester;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.Click;
+import net.minecraft.client.gui.screen.ChatScreen;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.input.MouseInput;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.boss.WitherEntity;
+import net.minecraft.entity.mob.BlazeEntity;
+import net.minecraft.entity.mob.CreeperEntity;
+import net.minecraft.entity.mob.EndermanEntity;
+import net.minecraft.entity.mob.GhastEntity;
+import net.minecraft.entity.mob.Monster;
+import net.minecraft.entity.mob.WardenEntity;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.Text;
+import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+import org.lwjgl.glfw.GLFW;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class PerfectSandHarvesterClient implements ClientModInitializer {
+    private static final String MOD_ID = "perfectsandharvester";
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    private static KeyBinding toggleKey;
+    private PshConfig config = new PshConfig();
+
+    private enum State {
+        IDLE, ACTIVE, RTP_DELAY, RTP_WAIT_MENU, RTP_CLICK_MENU,
+        ORDER_WAIT_MENU, ORDER_SEARCH, ORDER_DELIVER, ORDER_CONFIRM, ORDER_CLOSE
+    }
+
+    private State state = State.IDLE;
+    private int stateTicks;
+    private int scanTicks;
+
+    private BlockPos targetSand;
+    private int sandStuckTicks;
+    private double lastSandDistance = Double.MAX_VALUE;
+
+    private int targetItemId = -1;
+    private int itemStuckTicks;
+    private int itemPickupWaitTicks;
+    private int pendingItemCount;
+    private double lastItemDistance = Double.MAX_VALUE;
+    private final Set<Integer> blockedItemIds = new HashSet<>();
+    private int blockedItemClearTicks;
+
+    private float lastHealth = -1.0f;
+    private float lastSetYaw;
+    private boolean modSetYawLastTick;
+    private int pauseTicks;
+    private int underwaterTicks;
+
+    private int eatingTicks;
+    private int slotBeforeEating = -1;
+
+    private int orderTicks;
+    private int orderDelay;
+    private int orderPage;
+    private int orderMenuSyncId = -1;
+
+    private long statSand;
+    private long statRtp;
+    private long statItems;
+    private long sessionStarted;
+    private int statsTicks;
+
+    @Override
+    public void onInitializeClient() {
+        loadConfig();
+        loadStats();
+
+        KeyBinding.Category category =
+                KeyBinding.Category.create(Identifier.of(MOD_ID, "main"));
+        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.perfectsandharvester.toggle",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_H,
+                category
+        ));
+
+        ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+    }
+
+    private void onClientTick(MinecraftClient client) {
+        while (toggleKey.wasPressed()) toggleMod(client);
+
+        if (client.player == null || client.world == null) {
+            stopMovement(client);
+            return;
+        }
+        if (state == State.IDLE) return;
+
+        if (config.chatPause && client.currentScreen instanceof ChatScreen) {
+            stopMovement(client);
+            return;
+        }
+        if (state == State.ACTIVE && client.currentScreen != null) {
+            stopMovement(client);
+            return;
+        }
+
+        tickBlockedItems();
+        tickStats(client);
+
+        switch (state) {
+            case ACTIVE -> handleActive(client);
+            case RTP_DELAY -> handleRtpDelay(client);
+            case RTP_WAIT_MENU -> handleRtpWaitMenu(client);
+            case RTP_CLICK_MENU -> handleRtpClickMenu(client);
+            case ORDER_WAIT_MENU -> handleOrderWaitMenu(client);
+            case ORDER_SEARCH -> handleOrderSearch(client);
+            case ORDER_DELIVER -> handleOrderDeliver(client);
+            case ORDER_CONFIRM -> handleOrderConfirm(client);
+            case ORDER_CLOSE -> handleOrderClose(client);
+            case IDLE -> { }
+        }
+    }
+
+    private void toggleMod(MinecraftClient client) {
+        if (state == State.IDLE) {
+            resetTracking();
+            state = State.ACTIVE;
+            sessionStarted = System.currentTimeMillis();
+            playSound(client, 1.25f);
+            sendMessage(client, "§aPerfect Sand Harvester: AN");
+        } else {
+            state = State.IDLE;
+            resetTracking();
+            releaseAllKeys(client);
+            saveStats();
+            playSound(client, 0.75f);
+            sendMessage(client, "§cPerfect Sand Harvester: AUS");
+        }
+    }
+
+    private void resetTracking() {
+        stateTicks = scanTicks = sandStuckTicks = 0;
+        targetSand = null;
+        lastSandDistance = Double.MAX_VALUE;
+        targetItemId = -1;
+        itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
+        lastItemDistance = Double.MAX_VALUE;
+        blockedItemIds.clear();
+        blockedItemClearTicks = 0;
+        lastHealth = -1.0f;
+        underwaterTicks = pauseTicks = 0;
+        modSetYawLastTick = false;
+        eatingTicks = 0;
+        slotBeforeEating = -1;
+        orderTicks = orderDelay = orderPage = 0;
+        orderMenuSyncId = -1;
+    }
+
+    private void handleActive(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+
+        if (config.dimensionCheck && client.world.getRegistryKey() != World.OVERWORLD) {
+            stopMovement(client);
+            sendMessage(client, "§cFalsche Dimension – Mod pausiert");
+            state = State.IDLE;
+            saveStats();
+            return;
+        }
+        if (hasTakenDamage(player)) {
+            triggerRtp(client, "Schaden");
+            return;
+        }
+        if (hasNearbyTnt(client)) {
+            triggerRtp(client, "TNT");
+            return;
+        }
+        if (hasDangerousMob(client)) {
+            triggerRtp(client, "Gefährlicher Mob");
+            return;
+        }
+
+        Box monsterBox = player.getBoundingBox().expand(config.dangerMobRadius);
+        if (!client.world.getEntitiesByClass(Monster.class, monsterBox, Entity::isAlive).isEmpty()) {
+            triggerRtp(client, "Monster in der Nähe");
+            return;
+        }
+        if (handleUnderwater(client, player)) return;
+
+        if (config.autoWaterMlg && player.fallDistance > config.mlgMinFallDistance
+                && !player.isOnGround() && !player.isTouchingWater()) {
+            handleWaterMlg(client);
+            return;
+        }
+        if (config.fallingBlockCheck && handleFallingBlock(client, player)) return;
+
+        if (eatingTicks > 0) {
+            eatingTicks--;
+            stopMovement(client);
+            if (eatingTicks == 0) finishEating(client);
+            return;
+        }
+        if (config.autoEat && player.getHungerManager().getFoodLevel() <= config.eatAtFoodLevel) {
+            handleEating(client);
+            return;
+        }
+        if (isInventoryFull(player)) {
+            stopMovement(client);
+            if (config.autoOrderOnFullInventory) triggerOrder(client);
+            else {
+                sendMessage(client, "§eInventar voll – Mod pausiert");
+                state = State.IDLE;
+            }
+            return;
+        }
+
+        detectManualLookChange(player);
+        if (pauseTicks > 0) {
+            pauseTicks--;
+            stopMovement(client);
+            return;
+        }
+        if (handleItemPickup(client)) return;
+        handleSandFarming(client);
+    }
+
+    private void detectManualLookChange(ClientPlayerEntity player) {
+        if (modSetYawLastTick) {
+            float difference = Math.abs(normalizeAngle(player.getYaw() - lastSetYaw));
+            if (difference > 15.0f && pauseTicks == 0) pauseTicks = config.pauseOnInputTicks;
+        }
+        modSetYawLastTick = false;
+    }
+
+    private boolean hasTakenDamage(ClientPlayerEntity player) {
+        float health = player.getHealth();
+        boolean damaged = lastHealth >= 0.0f && health < lastHealth - 0.01f;
+        lastHealth = health;
+        return damaged;
+    }
+
+    private boolean hasNearbyTnt(MinecraftClient client) {
+        Box box = client.player.getBoundingBox().expand(config.tntDangerRange);
+        return !client.world.getEntitiesByClass(TntEntity.class, box, Entity::isAlive).isEmpty();
+    }
+
+    private boolean hasDangerousMob(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        return nearby(client, player, CreeperEntity.class, config.creeperRange)
+                || nearby(client, player, WardenEntity.class, config.wardenRange)
+                || nearby(client, player, WitherEntity.class, config.witherRange)
+                || nearby(client, player, BlazeEntity.class, config.blazeRange)
+                || nearby(client, player, GhastEntity.class, config.ghastRange)
+                || nearby(client, player, EndermanEntity.class, config.endermanRange);
+    }
+
+    private <T extends Entity> boolean nearby(
+            MinecraftClient client, ClientPlayerEntity player, Class<T> type, double range) {
+        Box box = player.getBoundingBox().expand(range);
+        return !client.world.getEntitiesByClass(type, box, Entity::isAlive).isEmpty();
+    }
+
+    private boolean handleUnderwater(MinecraftClient client, ClientPlayerEntity player) {
+        if (!player.isSubmergedInWater()) {
+            underwaterTicks = 0;
+            return false;
+        }
+        underwaterTicks++;
+        client.options.jumpKey.setPressed(true);
+        if (underwaterTicks > config.underwaterTimeoutTicks) triggerRtp(client, "Unterwasser");
+        return true;
+    }
+
+    private boolean handleFallingBlock(MinecraftClient client, ClientPlayerEntity player) {
+        BlockPos feet = player.getBlockPos();
+        for (int y = 1; y <= 4; y++) {
+            BlockState above = client.world.getBlockState(feet.up(y));
+            if (above.isOf(Blocks.SAND) || above.isOf(Blocks.RED_SAND)
+                    || above.isOf(Blocks.GRAVEL) || above.isOf(Blocks.ANVIL)) {
+                double awayX = -Math.sin(Math.toRadians(player.getYaw()));
+                double awayZ = Math.cos(Math.toRadians(player.getYaw()));
+                walkTowardDirection(client, awayX, awayZ);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void handleEating(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        int foodSlot = findFoodSlot(player);
+        if (foodSlot < 0) {
+            sendMessage(client, "§cKein geeignetes Essen in der Hotbar");
+            state = State.IDLE;
+            releaseAllKeys(client);
+            return;
+        }
+        slotBeforeEating = player.getInventory().getSelectedSlot();
+        player.getInventory().setSelectedSlot(foodSlot);
+        client.options.useKey.setPressed(true);
+        eatingTicks = 32;
+        stopMovement(client);
+    }
+
+    private void finishEating(MinecraftClient client) {
+        client.options.useKey.setPressed(false);
+        if (client.player != null && slotBeforeEating >= 0 && slotBeforeEating < 9) {
+            client.player.getInventory().setSelectedSlot(slotBeforeEating);
+        }
+        slotBeforeEating = -1;
+    }
+
+    private int findFoodSlot(ClientPlayerEntity player) {
+        int bestSlot = -1;
+        int bestPriority = 0;
+        for (int i = 0; i < 9; i++) {
+            int priority = getFoodPriority(player.getInventory().getStack(i));
+            if (priority > bestPriority) {
+                bestPriority = priority;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
+    }
+
+    private int getFoodPriority(ItemStack stack) {
+        if (stack.isOf(Items.GOLDEN_CARROT)) return 10;
+        if (stack.isOf(Items.COOKED_BEEF) || stack.isOf(Items.COOKED_PORKCHOP)) return 9;
+        if (stack.isOf(Items.COOKED_MUTTON) || stack.isOf(Items.COOKED_CHICKEN)) return 8;
+        if (stack.isOf(Items.BREAD) || stack.isOf(Items.COOKED_COD)
+                || stack.isOf(Items.COOKED_SALMON)) return 7;
+        if (stack.isOf(Items.BAKED_POTATO) || stack.isOf(Items.BEETROOT_SOUP)) return 6;
+        if (stack.isOf(Items.APPLE) || stack.isOf(Items.CARROT)) return 5;
+        if (stack.isOf(Items.MELON_SLICE) || stack.isOf(Items.SWEET_BERRIES)) return 3;
+        return 0;
+    }
+
+    private void handleWaterMlg(MinecraftClient client) {
+        if (client.interactionManager == null) return;
+        ClientPlayerEntity player = client.player;
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getStack(i).isOf(Items.WATER_BUCKET)) {
+                player.getInventory().setSelectedSlot(i);
+                player.setPitch(90.0f);
+                client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                return;
+            }
+        }
+    }
+
+    private boolean isInventoryFull(ClientPlayerEntity player) {
+        for (int i = 0; i < 36; i++) {
+            if (player.getInventory().getStack(i).isEmpty()) return false;
+        }
+        return true;
+    }
+
+    private void triggerRtp(MinecraftClient client, String reason) {
+        stopMovement(client);
+        targetSand = null;
+        targetItemId = -1;
+        state = State.RTP_DELAY;
+        stateTicks = 0;
+        statRtp++;
+        playSound(client, 1.0f);
+        sendMessage(client, "§7[PSH] RTP: " + reason);
+    }
+
+    private void handleRtpDelay(MinecraftClient client) {
+        stopMovement(client);
+        if (++stateTicks < 5) return;
+        if (client.player != null) client.player.networkHandler.sendChatCommand("rtp");
+        state = State.RTP_WAIT_MENU;
+        stateTicks = 0;
+    }
+
+    private void handleRtpWaitMenu(MinecraftClient client) {
+        if (client.currentScreen != null) {
+            state = State.RTP_CLICK_MENU;
+            stateTicks = 0;
+            return;
+        }
+        if (++stateTicks > config.rtpMenuTimeoutTicks) {
+            resumeFarming(client, "§eRTP-Menü nicht erkannt – setze fort");
+        }
+    }
+
+    private void handleRtpClickMenu(MinecraftClient client) {
+        Screen screen = client.currentScreen;
+        if (screen == null) {
+            resumeFarming(client, "§aRTP abgeschlossen");
+            return;
+        }
+        if (++stateTicks < 2) return;
+
+        int clickX = Math.max(0, Math.min(screen.width - 1,
+                Math.round(screen.width * (config.rtpButtonX / 1920.0f))));
+        int clickY = Math.max(0, Math.min(screen.height - 1,
+                Math.round(screen.height * (config.rtpButtonY / 1080.0f))));
+        Click click = new Click(clickX, clickY, new MouseInput(GLFW.GLFW_MOUSE_BUTTON_1, 0));
+        boolean clicked = screen.mouseClicked(click, false);
+        if (clicked) {
+            screen.mouseReleased(click);
+            state = State.RTP_WAIT_MENU;
+            stateTicks = 0;
+        } else if (stateTicks > 20) {
+            resumeFarming(client, "§eRTP-Button nicht erkannt – setze fort");
+        }
+    }
+
+    private void resumeFarming(MinecraftClient client, String message) {
+        state = State.ACTIVE;
+        stateTicks = 0;
+        targetSand = null;
+        targetItemId = -1;
+        lastSandDistance = Double.MAX_VALUE;
+        lastItemDistance = Double.MAX_VALUE;
+        pauseTicks = 20;
+        sendMessage(client, message);
+    }
+
+    private void triggerOrder(MinecraftClient client) {
+        stopMovement(client);
+        targetSand = null;
+        targetItemId = -1;
+        orderTicks = orderDelay = orderPage = 0;
+        orderMenuSyncId = -1;
+        state = State.ORDER_WAIT_MENU;
+        client.player.networkHandler.sendChatCommand(config.orderCommand);
+        sendMessage(client, "§eInventar voll – öffne /" + config.orderCommand);
+    }
+
+    private void handleOrderWaitMenu(MinecraftClient client) {
+        if (isOrderContainerOpen(client)) {
+            orderMenuSyncId = client.player.currentScreenHandler.syncId;
+            state = State.ORDER_SEARCH;
+            orderTicks = 0;
+            return;
+        }
+        if (++orderTicks > config.orderMenuTimeoutTicks) {
+            resumeFarming(client, "§cOrder-Menü Timeout – Mod setzt fort");
+        }
+    }
+
+    private void handleOrderSearch(MinecraftClient client) {
+        if (!isOrderContainerOpen(client)) {
+            if (++orderTicks > config.orderMenuTimeoutTicks) {
+                resumeFarming(client, "§cOrder-Menü geschlossen – Mod setzt fort");
+            }
+            return;
+        }
+        if (orderDelay > 0) {
+            orderDelay--;
+            return;
+        }
+
+        int sandSlot = findSandSlotInContainer(client);
+        if (sandSlot >= 0) {
+            clickContainerSlot(client, sandSlot);
+            orderDelay = config.orderClickDelayTicks;
+            state = State.ORDER_DELIVER;
+            return;
+        }
+
+        if (orderPage >= config.orderMaxPages - 1) {
+            sendMessage(client, "§cKein normaler Sand in " + config.orderMaxPages + " Seiten gefunden");
+            state = State.ORDER_CLOSE;
+            orderDelay = 2;
+            return;
+        }
+
+        if (clickContainerSlot(client, config.orderNextPageSlot)) {
+            orderPage++;
+            orderDelay = config.orderClickDelayTicks;
+        } else {
+            sendMessage(client, "§cUngültiger Next-Page-Slot – prüfe Config");
+            state = State.ORDER_CLOSE;
+            orderDelay = 2;
+        }
+    }
+
+    private void handleOrderDeliver(MinecraftClient client) {
+        if (orderDelay > 0) {
+            orderDelay--;
+            return;
+        }
+        if (!isOrderContainerOpen(client)) {
+            state = State.ORDER_CLOSE;
+            return;
+        }
+        if (clickContainerSlot(client, config.orderDeliverButtonSlot)) {
+            orderDelay = config.orderClickDelayTicks;
+            state = State.ORDER_CONFIRM;
+        } else {
+            sendMessage(client, "§cUngültiger Deliver-Slot – prüfe Config");
+            state = State.ORDER_CLOSE;
+        }
+    }
+
+    private void handleOrderConfirm(MinecraftClient client) {
+        if (orderDelay > 0) {
+            orderDelay--;
+            return;
+        }
+        if (!isOrderContainerOpen(client)) {
+            state = State.ORDER_CLOSE;
+            return;
+        }
+        if (clickContainerSlot(client, config.orderConfirmButtonSlot)) {
+            orderDelay = config.orderClickDelayTicks;
+            state = State.ORDER_CLOSE;
+        } else {
+            sendMessage(client, "§cUngültiger Confirm-Slot – prüfe Config");
+            state = State.ORDER_CLOSE;
+        }
+    }
+
+    private void handleOrderClose(MinecraftClient client) {
+        if (orderDelay > 0) {
+            orderDelay--;
+            return;
+        }
+        if (isOrderContainerOpen(client)) {
+            client.player.closeHandledScreen();
+            orderDelay = 5;
+            return;
+        }
+        resumeFarming(client, "§aOrder-Ablauf beendet – Farmen wird fortgesetzt");
+    }
+
+    private boolean isOrderContainerOpen(MinecraftClient client) {
+        return client.player != null
+                && client.currentScreen instanceof HandledScreen<?>
+                && client.player.currentScreenHandler != null
+                && client.player.currentScreenHandler.syncId != 0;
+    }
+
+    private int findSandSlotInContainer(MinecraftClient client) {
+        if (!isOrderContainerOpen(client)) return -1;
+        var handler = client.player.currentScreenHandler;
+        // A chest-like handler puts the player's 36 inventory slots at the end.
+        int containerSlots = Math.max(0, handler.slots.size() - 36);
+        int limit = Math.min(config.orderMenuSlots, containerSlots);
+        for (int slot = 0; slot < limit; slot++) {
+            if (handler.getSlot(slot).getStack().isOf(Items.SAND)) return slot;
+        }
+        return -1;
+    }
+
+    private boolean clickContainerSlot(MinecraftClient client, int slot) {
+        if (!isOrderContainerOpen(client) || client.interactionManager == null) return false;
+        var handler = client.player.currentScreenHandler;
+        int containerSlots = Math.max(0, handler.slots.size() - 36);
+        if (slot < 0 || slot >= containerSlots || handler.syncId != orderMenuSyncId) return false;
+        client.interactionManager.clickSlot(
+                handler.syncId, slot, 0, SlotActionType.PICKUP, client.player);
+        return true;
+    }
+
+    private boolean handleItemPickup(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        ItemEntity target = null;
+
+        if (targetItemId != -1) {
+            Entity entity = client.world.getEntityById(targetItemId);
+            if (entity instanceof ItemEntity item && item.isAlive()) target = item;
+            else {
+                if (itemPickupWaitTicks > 0) statItems += pendingItemCount;
+                clearItemTarget();
+            }
+        }
+
+        if (target == null && targetItemId == -1) {
+            target = findNearestItem(client, config.itemSearchRadius);
+            if (target != null) {
+                targetItemId = target.getId();
+                pendingItemCount = target.getStack().getCount();
+                itemStuckTicks = itemPickupWaitTicks = 0;
+                lastItemDistance = Double.MAX_VALUE;
+            }
+        }
+        if (target == null) return false;
+
+        double distance = Math.sqrt(player.squaredDistanceTo(target));
+        if (distance <= config.itemPickupRange) {
+            stopMovement(client);
+            itemPickupWaitTicks++;
+            if (itemPickupWaitTicks > 20) {
+                blockedItemIds.add(target.getId());
+                clearItemTarget();
+                return false;
+            }
+            return true;
+        }
+
+        itemPickupWaitTicks = 0;
+        if (distance < lastItemDistance - 0.1) {
+            lastItemDistance = distance;
+            itemStuckTicks = 0;
+        } else itemStuckTicks++;
+
+        if (itemStuckTicks > config.maxStuckTicks) {
+            blockedItemIds.add(target.getId());
+            clearItemTarget();
+            return false;
+        }
+        walkTowardDirection(client, target.getX() - player.getX(), target.getZ() - player.getZ());
+        return true;
+    }
+
+    private void clearItemTarget() {
+        targetItemId = -1;
+        itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
+        lastItemDistance = Double.MAX_VALUE;
+    }
+
+    private ItemEntity findNearestItem(MinecraftClient client, double radius) {
+        ClientPlayerEntity player = client.player;
+        Box box = player.getBoundingBox().expand(radius);
+        List<ItemEntity> items = client.world.getEntitiesByClass(
+                ItemEntity.class, box, item -> item.isAlive() && !blockedItemIds.contains(item.getId()));
+        ItemEntity nearest = null;
+        double nearestDistance = Double.MAX_VALUE;
+        for (ItemEntity item : items) {
+            double distance = player.squaredDistanceTo(item);
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                nearest = item;
+            }
+        }
+        return nearest;
+    }
+
+    private void handleSandFarming(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
+            statSand++;
+            targetSand = null;
+            sandStuckTicks = 0;
+            lastSandDistance = Double.MAX_VALUE;
+        }
+
+        if (targetSand == null) {
+            if (scanTicks > 0) {
+                scanTicks--;
+                stopMovement(client);
+                return;
+            }
+            scanTicks = config.scanIntervalTicks;
+            targetSand = findNearestSand(client);
+            if (targetSand == null) {
+                stopMovement(client);
+                triggerRtp(client, "Kein Sand in Reichweite");
+                return;
+            }
+        }
+
+        double distance = Math.sqrt(player.squaredDistanceTo(targetSand.toCenterPos()));
+        if (distance < lastSandDistance - 0.1) {
+            lastSandDistance = distance;
+            sandStuckTicks = 0;
+        } else sandStuckTicks++;
+
+        if (sandStuckTicks > config.maxStuckTicks) {
+            targetSand = null;
+            sandStuckTicks = 0;
+            lastSandDistance = Double.MAX_VALUE;
+            stopMovement(client);
+            return;
+        }
+
+        if (distance <= config.miningRange) {
+            stopMovement(client);
+            if (!selectBestShovel(player)) {
+                sendMessage(client, "§cKeine Schaufel in der Hotbar – Mod pausiert");
+                state = State.IDLE;
+                releaseAllKeys(client);
+                return;
+            }
+            lookAtBlock(player, targetSand);
+            if (client.interactionManager != null) {
+                client.interactionManager.updateBlockBreakingProgress(targetSand, Direction.UP);
+            }
+        } else {
+            walkTowardDirection(client,
+                    targetSand.getX() + 0.5 - player.getX(),
+                    targetSand.getZ() + 0.5 - player.getZ());
+        }
+    }
+
+    private BlockPos findNearestSand(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        BlockPos origin = player.getBlockPos();
+        int radius = config.sandSearchRadius;
+        int minY = Math.max(origin.getY() - config.sandDepthBelow, client.world.getBottomY());
+        int maxY = Math.min(origin.getY() + config.sandDepthAbove,
+                client.world.getTopYInclusive());
+
+        BlockPos best = null;
+        double bestDistance = Double.MAX_VALUE;
+        BlockPos.Mutable mutable = new BlockPos.Mutable();
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int horizontalSquared = dx * dx + dz * dz;
+                if (horizontalSquared > radius * radius) continue;
+                for (int y = minY; y <= maxY; y++) {
+                    mutable.set(origin.getX() + dx, y, origin.getZ() + dz);
+                    if (!client.world.getBlockState(mutable).isOf(Blocks.SAND)) continue;
+                    double dy = y - origin.getY();
+                    double distance = horizontalSquared + dy * dy;
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        best = mutable.toImmutable();
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean selectBestShovel(ClientPlayerEntity player) {
+        int safestSlot = -1;
+        int safestRemainingDurability = -1;
+        int bestTier = -1;
+
+        for (int slot = 0; slot < 9; slot++) {
+            ItemStack stack = player.getInventory().getStack(slot);
+            int tier = shovelTier(stack);
+            if (tier <= 0) continue;
+            int remaining = stack.isDamageable()
+                    ? stack.getMaxDamage() - stack.getDamage()
+                    : Integer.MAX_VALUE;
+            if (remaining <= config.shovelDurabilityThreshold) continue;
+            if (tier > bestTier || (tier == bestTier && remaining > safestRemainingDurability)) {
+                safestSlot = slot;
+                safestRemainingDurability = remaining;
+                bestTier = tier;
+            }
+        }
+
+        if (safestSlot < 0) {
+            for (int slot = 0; slot < 9; slot++) {
+                ItemStack stack = player.getInventory().getStack(slot);
+                if (shovelTier(stack) <= 0) continue;
+                int remaining = stack.isDamageable()
+                        ? stack.getMaxDamage() - stack.getDamage()
+                        : Integer.MAX_VALUE;
+                if (remaining > safestRemainingDurability) {
+                    safestSlot = slot;
+                    safestRemainingDurability = remaining;
+                }
+            }
+        }
+
+        if (safestSlot < 0) return false;
+        player.getInventory().setSelectedSlot(safestSlot);
+        return true;
+    }
+
+    private int shovelTier(ItemStack stack) {
+        if (stack.isOf(Items.NETHERITE_SHOVEL)) return 5;
+        if (stack.isOf(Items.DIAMOND_SHOVEL)) return 4;
+        if (stack.isOf(Items.IRON_SHOVEL)) return 3;
+        if (stack.isOf(Items.GOLDEN_SHOVEL) || stack.isOf(Items.STONE_SHOVEL)) return 2;
+        if (stack.isOf(Items.WOODEN_SHOVEL)) return 1;
+        return 0;
+    }
+
+    private void lookAtBlock(ClientPlayerEntity player, BlockPos pos) {
+        Vec3d difference = Vec3d.ofCenter(pos).subtract(player.getEyePos());
+        double length = difference.length();
+        if (length < 0.001) return;
+        float yaw = (float) Math.toDegrees(Math.atan2(-difference.x, difference.z));
+        float pitch = (float) Math.toDegrees(Math.asin(-difference.y / length));
+        player.setYaw(yaw);
+        player.setPitch(pitch);
+        lastSetYaw = yaw;
+        modSetYawLastTick = true;
+    }
+
+    private void walkTowardDirection(MinecraftClient client, double dx, double dz) {
+        ClientPlayerEntity player = client.player;
+        double length = Math.sqrt(dx * dx + dz * dz);
+        if (length < 0.001) {
+            stopMovement(client);
+            return;
+        }
+        double nx = dx / length;
+        double nz = dz / length;
+        float wantedYaw = (float) Math.toDegrees(Math.atan2(-nx, nz));
+        float[] alternatives = {
+                wantedYaw, wantedYaw + 45, wantedYaw - 45, wantedYaw + 90,
+                wantedYaw - 90, wantedYaw + 135, wantedYaw - 135, wantedYaw + 180
+        };
+        float chosenYaw = Float.NaN;
+        for (float candidate : alternatives) {
+            if (isDirectionSafe(client, candidate)) {
+                chosenYaw = candidate;
+                break;
+            }
+        }
+        if (Float.isNaN(chosenYaw)) {
+            stopMovement(client);
+            return;
+        }
+
+        player.setYaw(chosenYaw);
+        lastSetYaw = chosenYaw;
+        modSetYawLastTick = true;
+        client.options.forwardKey.setPressed(true);
+        client.options.jumpKey.setPressed(needsJump(client, player, nx, nz)
+                || player.isTouchingWater() || player.isSwimming());
+        boolean sprint = config.sprintEnabled && length > config.sprintMinDistance
+                && player.getHungerManager().getFoodLevel() > config.sprintFoodThreshold;
+        client.options.sprintKey.setPressed(sprint);
+    }
+
+    private boolean isDirectionSafe(MinecraftClient client, float yaw) {
+        ClientPlayerEntity player = client.player;
+        BlockPos pos = player.getBlockPos();
+        double radians = Math.toRadians(yaw);
+        double dx = -Math.sin(radians);
+        double dz = Math.cos(radians);
+        for (int step = 1; step <= 3; step++) {
+            int x = (int) Math.floor(player.getX() + dx * step);
+            int z = (int) Math.floor(player.getZ() + dz * step);
+            int y = pos.getY();
+            BlockPos feet = new BlockPos(x, y, z);
+            BlockPos head = feet.up();
+            BlockPos ground = feet.down();
+            if (!isPassable(client.world, feet) || !isPassable(client.world, head)) return false;
+            BlockState groundState = client.world.getBlockState(ground);
+            if (isLava(groundState)) return false;
+            if (isSafeGround(groundState) || isWater(groundState)) continue;
+            if (!hasSafeLanding(client, x, y, z)) return false;
+        }
+        return true;
+    }
+
+    private boolean hasSafeLanding(MinecraftClient client, int x, int y, int z) {
+        for (int drop = 1; drop <= config.maxSafeDrop + 1; drop++) {
+            int checkY = y - drop;
+            if (checkY < client.world.getBottomY()) return false;
+            BlockState state = client.world.getBlockState(new BlockPos(x, checkY, z));
+            if (isLava(state)) return false;
+            if (isSafeGround(state) || isWater(state)) return drop <= config.maxSafeDrop;
+        }
+        return false;
+    }
+
+    private boolean needsJump(MinecraftClient client, ClientPlayerEntity player, double dx, double dz) {
+        BlockPos current = player.getBlockPos();
+        int x = (int) Math.floor(player.getX() + dx * 0.7);
+        int z = (int) Math.floor(player.getZ() + dz * 0.7);
+        int y = current.getY();
+        boolean feetBlocked = !isPassable(client.world, new BlockPos(x, y, z));
+        boolean headFree = isPassable(client.world, new BlockPos(x, y + 1, z));
+        boolean aboveFree = isPassable(client.world, new BlockPos(x, y + 2, z));
+        return feetBlocked && headFree && aboveFree;
+    }
+
+    private boolean isPassable(World world, BlockPos pos) {
+        BlockState state = world.getBlockState(pos);
+        return !isLava(state) && state.getCollisionShape(world, pos).isEmpty();
+    }
+
+    private boolean isSafeGround(BlockState state) {
+        if (state.isAir() || isLava(state)) return false;
+        return !state.isOf(Blocks.MAGMA_BLOCK)
+                && !state.isOf(Blocks.CACTUS)
+                && !state.isOf(Blocks.SWEET_BERRY_BUSH)
+                && !state.isOf(Blocks.CAMPFIRE)
+                && !state.isOf(Blocks.SOUL_CAMPFIRE)
+                && !state.isOf(Blocks.WITHER_ROSE);
+    }
+
+    private boolean isLava(BlockState state) {
+        return state.isOf(Blocks.LAVA);
+    }
+
+    private boolean isWater(BlockState state) {
+        return state.isOf(Blocks.WATER) || state.isOf(Blocks.BUBBLE_COLUMN);
+    }
+
+    private void stopMovement(MinecraftClient client) {
+        client.options.forwardKey.setPressed(false);
+        client.options.jumpKey.setPressed(false);
+        client.options.sprintKey.setPressed(false);
+        if (client.player != null) client.player.setSprinting(false);
+    }
+
+    private void releaseAllKeys(MinecraftClient client) {
+        stopMovement(client);
+        client.options.useKey.setPressed(false);
+    }
+
+    private void tickBlockedItems() {
+        if (blockedItemClearTicks <= 0) {
+            blockedItemIds.clear();
+            blockedItemClearTicks = 200;
+        } else blockedItemClearTicks--;
+    }
+
+    private void tickStats(MinecraftClient client) {
+        if (state != State.ACTIVE || config.statsChatInterval <= 0) return;
+        statsTicks++;
+        if (statsTicks >= config.statsChatInterval) {
+            statsTicks = 0;
+            long seconds = Math.max(1, (System.currentTimeMillis() - sessionStarted) / 1000);
+            sendMessage(client, String.format(
+                    "§b[PSH] §fSand: §e%d §7| §fRTP: §e%d §7| §fItems: §e%d §7| §fZeit: §e%ds",
+                    statSand, statRtp, statItems, seconds));
+        }
+    }
+
+    private float normalizeAngle(float angle) {
+        while (angle > 180.0f) angle -= 360.0f;
+        while (angle < -180.0f) angle += 360.0f;
+        return angle;
+    }
+
+    private void playSound(MinecraftClient client, float pitch) {
+        if (config.soundFeedback && client.player != null) {
+            client.player.playSound(SoundEvents.ENTITY_ENDERMAN_TELEPORT.value(), 1.0f, pitch);
+        }
+    }
+
+    private void sendMessage(MinecraftClient client, String message) {
+        if (client.player != null) client.player.sendMessage(Text.literal(message), false);
+    }
+
+    private void loadConfig() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".json");
+        try {
+            Files.createDirectories(path.getParent());
+            if (Files.exists(path)) {
+                PshConfig loaded = GSON.fromJson(Files.readString(path), PshConfig.class);
+                if (loaded != null) config = loaded;
+            }
+            config.sanitize();
+            Files.writeString(path, GSON.toJson(config));
+        } catch (Exception exception) {
+            config = new PshConfig();
+            config.sanitize();
+        }
+    }
+
+    private void loadStats() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-stats.json");
+        try {
+            if (!Files.exists(path)) return;
+            Stats loaded = GSON.fromJson(Files.readString(path), Stats.class);
+            if (loaded == null) return;
+            statSand = loaded.sand;
+            statRtp = loaded.rtp;
+            statItems = loaded.items;
+        } catch (Exception ignored) {
+            // Stats are optional; a broken stats file must not prevent startup.
+        }
+    }
+
+    private void saveStats() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-stats.json");
+        try {
+            Files.createDirectories(path.getParent());
+            Stats stats = new Stats();
+            stats.sand = statSand;
+            stats.rtp = statRtp;
+            stats.items = statItems;
+            Files.writeString(path, GSON.toJson(stats));
+        } catch (Exception ignored) {
+            // Statistics must never crash the client.
+        }
+    }
+
+    private static class Stats {
+        long sand;
+        long rtp;
+        long items;
+    }
+}

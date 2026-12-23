@@ -52,6 +52,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static KeyBinding toggleKey;
+    private static KeyBinding settingsKey;
     private PshConfig config = new PshConfig();
 
     private enum State {
@@ -105,7 +106,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.perfectsandharvester.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_RIGHT_SHIFT,
+                category
+        ));
+        settingsKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.perfectsandharvester.settings",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_J,
                 category
         ));
 
@@ -115,11 +122,32 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void onClientTick(MinecraftClient client) {
         while (toggleKey.wasPressed()) toggleMod(client);
 
+        if (!(client.currentScreen instanceof ChatScreen)) {
+            while (settingsKey.wasPressed()) {
+                client.setScreen(new PshSettingsScreen(client.currentScreen, config, this::saveConfig));
+            }
+        }
+
+        if (client.currentScreen instanceof PshSettingsScreen) {
+            stopMovement(client);
+            return;
+        }
+
         if (client.player == null || client.world == null) {
             stopMovement(client);
             return;
         }
         if (state == State.IDLE) return;
+
+        if (!config.hugoSmpEnabled && isOrderState(state)) {
+            resetOrderTracking();
+            state = State.ACTIVE;
+            sendMessage(client, "§eHugoSMP-Modus aus – Order-Automation beendet");
+        }
+        if (!config.hugoSmpEnabled && (state == State.RTP_WAIT_MENU
+                || state == State.RTP_CLICK_MENU || state == State.RTP_WAIT_CLOSE)) {
+            resumeFarming(client, "§eHugoSMP-Modus aus – kein RTP-Menüklick");
+        }
 
         if (config.chatPause && client.currentScreen instanceof ChatScreen) {
             stopMovement(client);
@@ -232,10 +260,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
         if (isInventoryFull(player)) {
             stopMovement(client);
-            if (config.autoOrderOnFullInventory) triggerOrder(client);
-            else {
-                sendMessage(client, "§eInventar voll – Mod pausiert");
+            if (config.hugoSmpEnabled && config.autoOrderOnFullInventory) {
+                triggerOrder(client);
+            } else {
+                sendMessage(client, "§eInventar voll – Order-Automation aus, Mod pausiert");
                 state = State.IDLE;
+                saveStats();
             }
             return;
         }
@@ -396,6 +426,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stopMovement(client);
         if (++stateTicks < 5) return;
         if (client.player != null) client.player.networkHandler.sendChatCommand("rtp");
+        if (!config.hugoSmpEnabled) {
+            resumeFarming(client, "§a/rtp gesendet – automatischer Menüklick ist aus");
+            return;
+        }
         state = State.RTP_WAIT_MENU;
         stateTicks = 0;
     }
@@ -455,7 +489,21 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         sendMessage(client, message);
     }
 
+    private boolean isOrderState(State current) {
+        return current == State.ORDER_WAIT_MENU || current == State.ORDER_SEARCH
+                || current == State.ORDER_DELIVER || current == State.ORDER_CONFIRM
+                || current == State.ORDER_CLOSE;
+    }
+
+    private void resetOrderTracking() {
+        orderTicks = 0;
+        orderDelay = 0;
+        orderPage = 0;
+        orderMenuSyncId = -1;
+    }
+
     private void triggerOrder(MinecraftClient client) {
+        if (!config.hugoSmpEnabled) return;
         stopMovement(client);
         targetSand = null;
         targetItemId = -1;
@@ -974,10 +1022,21 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 if (loaded != null) config = loaded;
             }
             config.sanitize();
-            Files.writeString(path, GSON.toJson(config));
+            saveConfig();
         } catch (Exception exception) {
             config = new PshConfig();
             config.sanitize();
+        }
+    }
+
+    private void saveConfig() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".json");
+        try {
+            Files.createDirectories(path.getParent());
+            config.sanitize();
+            Files.writeString(path, GSON.toJson(config));
+        } catch (Exception ignored) {
+            // Config saving should not crash the client.
         }
     }
 

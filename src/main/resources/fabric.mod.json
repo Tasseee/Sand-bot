@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "perfectsandharvester",
+  "version": "\${version}",
+  "name": "Perfect Sand Harvester",
+  "description": "Client-side sand farming helper with configurable RTP and order menu automation.",
+  "authors": ["Tasseee"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "de.perfectsandharvester.PerfectSandHarvesterClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

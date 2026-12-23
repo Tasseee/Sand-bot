@@ -1,0 +1,99 @@
+package de.perfectsandharvester;
+
+public class PshConfig {
+    public int sandSearchRadius = 32;
+    public int sandDepthBelow = 5;
+    public int sandDepthAbove = 2;
+    public int scanIntervalTicks = 10;
+    public int maxSafeDrop = 2;
+    public double miningRange = 4.0;
+
+    public double itemPickupRange = 1.5;
+    public double itemSearchRadius = 8.0;
+    public int maxStuckTicks = 100;
+
+    public double dangerMobRadius = 6.0;
+    public double creeperRange = 4.0;
+    public double wardenRange = 12.0;
+    public double witherRange = 20.0;
+    public double blazeRange = 8.0;
+    public double ghastRange = 8.0;
+    public double endermanRange = 5.0;
+    public double tntDangerRange = 8.0;
+
+    // RTP coordinates are stored against a 1920 x 1080 reference GUI.
+    public int rtpButtonX = 960;
+    public int rtpButtonY = 551;
+    public int rtpMenuTimeoutTicks = 200;
+
+    public int eatAtFoodLevel = 14;
+    public boolean autoEat = true;
+
+    public int pauseOnInputTicks = 60;
+    public boolean chatPause = true;
+
+    public boolean sprintEnabled = true;
+    public int sprintFoodThreshold = 6;
+    public double sprintMinDistance = 8.0;
+
+    public boolean autoWaterMlg = true;
+    public double mlgMinFallDistance = 3.0;
+
+    public boolean dimensionCheck = true;
+    public boolean fallingBlockCheck = true;
+    public int underwaterTimeoutTicks = 100;
+
+    public int shovelDurabilityThreshold = 5;
+    public int statsChatInterval = 1200;
+    public boolean soundFeedback = true;
+
+    // HugoSMP order menu settings. Slots are container-relative, not player-inventory slots.
+    public boolean autoOrderOnFullInventory = true;
+    public String orderCommand = "order sand";
+    public int orderMenuSlots = 54;
+    public int orderNextPageSlot = 40;
+    public int orderDeliverButtonSlot = 3;
+    public int orderConfirmButtonSlot = 6;
+    public int orderMenuTimeoutTicks = 200;
+    public int orderMaxPages = 5;
+    public int orderClickDelayTicks = 10;
+
+    public void sanitize() {
+        sandSearchRadius = clamp(sandSearchRadius, 4, 64);
+        sandDepthBelow = clamp(sandDepthBelow, 0, 32);
+        sandDepthAbove = clamp(sandDepthAbove, 0, 32);
+        scanIntervalTicks = clamp(scanIntervalTicks, 1, 200);
+        maxSafeDrop = clamp(maxSafeDrop, 0, 8);
+        miningRange = clamp(miningRange, 1.0, 6.0);
+        itemPickupRange = clamp(itemPickupRange, 0.5, 4.0);
+        itemSearchRadius = clamp(itemSearchRadius, 1.0, 32.0);
+        maxStuckTicks = clamp(maxStuckTicks, 10, 1200);
+        rtpButtonX = clamp(rtpButtonX, 0, 1920);
+        rtpButtonY = clamp(rtpButtonY, 0, 1080);
+        rtpMenuTimeoutTicks = clamp(rtpMenuTimeoutTicks, 20, 1200);
+        eatAtFoodLevel = clamp(eatAtFoodLevel, 1, 20);
+        pauseOnInputTicks = clamp(pauseOnInputTicks, 0, 1200);
+        sprintFoodThreshold = clamp(sprintFoodThreshold, 0, 20);
+        mlgMinFallDistance = clamp(mlgMinFallDistance, 1.0, 20.0);
+        underwaterTimeoutTicks = clamp(underwaterTimeoutTicks, 20, 1200);
+        shovelDurabilityThreshold = clamp(shovelDurabilityThreshold, 0, 100);
+        statsChatInterval = clamp(statsChatInterval, 0, 72000);
+        orderMenuSlots = clamp(orderMenuSlots, 1, 54);
+        orderNextPageSlot = clamp(orderNextPageSlot, 0, 53);
+        orderDeliverButtonSlot = clamp(orderDeliverButtonSlot, 0, 53);
+        orderConfirmButtonSlot = clamp(orderConfirmButtonSlot, 0, 53);
+        orderMenuTimeoutTicks = clamp(orderMenuTimeoutTicks, 20, 1200);
+        orderMaxPages = clamp(orderMaxPages, 1, 30);
+        orderClickDelayTicks = clamp(orderClickDelayTicks, 1, 100);
+        if (orderCommand == null || orderCommand.isBlank()) orderCommand = "order sand";
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static double clamp(double value, double min, double max) {
+        if (!Double.isFinite(value)) return min;
+        return Math.max(min, Math.min(max, value));
+    }
+}

@@ -1,6 +1,8 @@
 name: Build Fabric mod
 
 on:
+  pull_request:
+    branches: [ "main" ]
   push:
     branches: [ "main" ]
     tags: [ "v*" ]

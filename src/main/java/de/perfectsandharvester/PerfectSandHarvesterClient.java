@@ -96,6 +96,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private BlockPos pendingBreakTarget;
     private int pendingBreakInitialColumnCount;
     private int pendingBreakStableTicks;
+    private BlockPos rollbackRetryTarget;
+    private int rollbackRetryCount;
     private int sandAimFailureTicks;
     private int sandStuckTicks;
     private double lastSandDistance = Double.MAX_VALUE;
@@ -303,6 +305,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pendingBreakTarget = null;
         pendingBreakInitialColumnCount = 0;
         pendingBreakStableTicks = 0;
+        rollbackRetryTarget = null;
+        rollbackRetryCount = 0;
         sandAimFailureTicks = 0;
         lastSandDistance = Double.MAX_VALUE;
         targetItemId = -1;
@@ -1067,6 +1071,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
             if (stillSand && !columnReduced) {
                 // Server rollback: the block returned and the column is unchanged.
+                // Pause briefly, then retry the same block. Repeated rollbacks get
+                // a slightly longer cooldown, capped so farming can resume soon.
+                if (!pending.equals(rollbackRetryTarget)) {
+                    rollbackRetryTarget = pending.toImmutable();
+                    rollbackRetryCount = 0;
+                }
+                rollbackRetryCount++;
+                int retryPause = Math.min(20, 6 + rollbackRetryCount * 4);
                 targetSand = pending;
                 if (!sandCache.contains(pending)) sandCache.add(pending);
                 pendingBreakTarget = null;
@@ -1077,7 +1089,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 lastSandDistance = Double.MAX_VALUE;
                 stopMining(client);
                 stopMovement(client);
-                pauseTicks = Math.max(pauseTicks, 2);
+                pauseTicks = Math.max(pauseTicks, retryPause);
                 return;
             }
 
@@ -1091,6 +1103,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statSand++;
             sessionSand++;
             minedSinceLastPickupSweep++;
+            rollbackRetryTarget = null;
+            rollbackRetryCount = 0;
             checkAchievements(client);
             lastMinedSandPos = pending.toImmutable();
             refreshSandNeighborhood(client, pending, 5);

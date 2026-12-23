@@ -1261,7 +1261,6 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         sandAimFailureTicks++;
                         if (sandAimFailureTicks >= 20) {
                             markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
-                            sandCache.remove(targetSand);
                             targetSand = null;
                             sandAimFailureTicks = 0;
                             clearPath();
@@ -1385,7 +1384,6 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 return candidate;
             }
             markSandTargetFailed(client, candidate, 80);
-            sandCache.remove(candidate);
         }
         return null;
     }
@@ -1476,7 +1474,6 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stopMining(client);
         if (targetSand != null) {
             markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
-            sandCache.remove(targetSand);
         }
         targetSand = null;
         clearItemTarget();
@@ -1988,6 +1985,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (pos == null) return;
         BlockPos immutable = pos.toImmutable();
         blockedSandTargets.put(immutable, Math.max(20, cooldownTicks));
+        if (client.world.getBlockState(immutable).isOf(Blocks.SAND) && !sandCache.contains(immutable)) {
+            sandCache.add(immutable);
+        }
         recordRegionOutcome(client, immutable, false);
     }
 

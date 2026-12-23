@@ -1,4 +1,10 @@
 {
   "key.perfectsandharvester.toggle": "Perfect Sand Harvester Toggle",
-  "key.category.perfectsandharvester.main": "Perfect Sand Harvester"
+  "key.perfectsandharvester.settings": "Perfect Sand Harvester Settings",
+  "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
+  "screen.perfectsandharvester.title": "Perfect Sand Harvester",
+  "screen.perfectsandharvester.description": "Enable or disable HugoSMP features separately",
+  "screen.perfectsandharvester.hugosmp_on": "☑ HugoSMP mode: ON",
+  "screen.perfectsandharvester.hugosmp_off": "☐ HugoSMP mode: OFF",
+  "screen.perfectsandharvester.done": "Done"
 }

@@ -1004,7 +1004,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         double effectiveMiningRange = config.miningRange;
         if (client.interactionManager != null) {
             effectiveMiningRange = Math.min(effectiveMiningRange,
-                    Math.max(1.0, client.interactionManager.getReachDistance() - 0.35));
+                    Math.max(1.0, player.getBlockInteractionRange() - 0.35));
         }
 
         if (distance <= effectiveMiningRange) {
@@ -1050,7 +1050,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
 
             if (client.interactionManager != null) {
-                var raycast = player.raycast(client.interactionManager.getReachDistance(), 1.0f, false);
+                var raycast = player.raycast(player.getBlockInteractionRange(), 1.0f, false);
                 if (!(raycast instanceof BlockHitResult blockHit)
                         || !blockHit.getBlockPos().equals(targetSand)) {
                     stopMining(client);
@@ -1112,7 +1112,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 iterator.remove();
                 continue;
             }
-            Vec3d toCandidate = candidate.toCenterPos().subtract(player.getPos());
+            Vec3d toCandidate = candidate.toCenterPos().subtract(new Vec3d(player.getX(), player.getY(), player.getZ()));
             double distance = toCandidate.length();
             float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
             double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 3.5;

@@ -66,6 +66,8 @@ import java.util.Set;
 public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final String MOD_ID = "perfectsandharvester";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final int BLOCKS_PER_PICKUP_SWEEP = 4;
+    private static final int MAX_ITEM_TARGETS_PER_SWEEP = 5;
 
     private static KeyBinding toggleKey;
     private static KeyBinding settingsKey;
@@ -114,6 +116,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int pendingPickupInventoryCount;
     private int pendingPickupMissingTicks;
     private double lastItemDistance = Double.MAX_VALUE;
+    private int minedSinceLastPickupSweep;
+    private int pickupSweepCollectedTargets;
+    private boolean pickupSweepActive;
     private final Set<Integer> blockedItemIds = new HashSet<>();
     private int blockedItemClearTicks;
 
@@ -302,6 +307,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pendingPickupItem = null;
         pendingPickupInventoryCount = pendingPickupMissingTicks = 0;
         lastItemDistance = Double.MAX_VALUE;
+        minedSinceLastPickupSweep = pickupSweepCollectedTargets = 0;
+        pickupSweepActive = false;
         blockedItemIds.clear();
         blockedItemClearTicks = 0;
         lastHealth = -1.0f;
@@ -407,9 +414,27 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             stopMovement(client);
             return;
         }
-        if (handleItemPickup(client)) {
-            stopMining(client);
-            return;
+        // Mine a small batch first, then make one pickup pass through nearby drops.
+        // This avoids interrupting the mining rhythm for every single item entity.
+        if (!pickupSweepActive && minedSinceLastPickupSweep >= BLOCKS_PER_PICKUP_SWEEP) {
+            pickupSweepActive = true;
+            pickupSweepCollectedTargets = 0;
+        }
+        if (pickupSweepActive) {
+            if (pickupSweepCollectedTargets >= MAX_ITEM_TARGETS_PER_SWEEP) {
+                finishPickupSweep(client);
+            } else {
+                if (handleItemPickup(client)) {
+                    stopMining(client);
+                    return;
+                }
+                if (pickupSweepCollectedTargets < MAX_ITEM_TARGETS_PER_SWEEP
+                        && findNearestItem(client, config.itemSearchRadius) != null) {
+                    stopMining(client);
+                    return;
+                }
+                finishPickupSweep(client);
+            }
         }
         handleSandFarming(client);
     }
@@ -957,6 +982,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statItems += confirmed;
             sessionItems += confirmed;
             pendingItemCount -= confirmed;
+            if (pendingItemCount == 0 && pickupSweepActive) {
+                pickupSweepCollectedTargets++;
+            }
         }
         pendingPickupInventoryCount = now;
         return confirmed;
@@ -969,6 +997,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (stack.isOf(item)) count += stack.getCount();
         }
         return count;
+    }
+
+    private void finishPickupSweep(MinecraftClient client) {
+        pickupSweepActive = false;
+        minedSinceLastPickupSweep = 0;
+        pickupSweepCollectedTargets = 0;
+        clearPath();
+        stopMovement(client);
     }
 
     private void clearItemTarget() {
@@ -1041,6 +1077,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             // place and the sand column became shorter.
             statSand++;
             sessionSand++;
+            minedSinceLastPickupSweep++;
             checkAchievements(client);
             lastMinedSandPos = pending.toImmutable();
             refreshSandNeighborhood(client, pending, 5);
@@ -1558,14 +1595,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         float yawDelta = normalizeAngle(targetYaw - player.getYaw());
         float pitchDelta = targetPitch - player.getPitch();
 
-        float yawStep = Math.max(-8.0f, Math.min(8.0f, yawDelta));
-        float pitchStep = Math.max(-6.0f, Math.min(6.0f, pitchDelta));
+        float yawStep = Math.max(-5.0f, Math.min(5.0f, yawDelta));
+        float pitchStep = Math.max(-4.0f, Math.min(4.0f, pitchDelta));
         player.setYaw(player.getYaw() + yawStep);
         player.setPitch(Math.max(-90.0f, Math.min(90.0f, player.getPitch() + pitchStep)));
 
         lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
-        return Math.abs(yawDelta) <= 2.0f && Math.abs(pitchDelta) <= 2.0f;
+        return Math.abs(yawDelta) <= 1.5f && Math.abs(pitchDelta) <= 1.5f;
     }
 
     private void walkTowardDirection(MinecraftClient client, double dx, double dz) {

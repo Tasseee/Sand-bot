@@ -1,6 +1,8 @@
 {
   "key.perfectsandharvester.toggle": "Perfect Sand Harvester Toggle",
   "key.perfectsandharvester.settings": "Perfect Sand Harvester Settings",
+  "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistics Dashboard",
+  "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
   "screen.perfectsandharvester.title": "Perfect Sand Harvester 5.0",
   "screen.perfectsandharvester.description": "Features and configuration",
@@ -23,5 +25,21 @@
   "screen.perfectsandharvester.food_level": "Eat at hunger level",
   "screen.perfectsandharvester.next": "Next",
   "screen.perfectsandharvester.back": "Back",
-  "screen.perfectsandharvester.done": "Done"
+  "screen.perfectsandharvester.done": "Done",
+  "screen.perfectsandharvester.player_safety": "Player detection",
+  "screen.perfectsandharvester.player_auto_rtp": "Auto-RTP when player detected",
+  "screen.perfectsandharvester.auto_pause_disconnect": "Pause on disconnect",
+  "screen.perfectsandharvester.smart_notifications": "Smart notifications",
+  "screen.perfectsandharvester.performance_monitor": "Performance monitor",
+  "screen.perfectsandharvester.achievements": "Achievements",
+  "screen.perfectsandharvester.player_radius": "Player detection radius",
+  "screen.perfectsandharvester.hud_x": "HUD X position",
+  "screen.perfectsandharvester.hud_y": "HUD Y position",
+  "screen.perfectsandharvester.hud_scale": "HUD scale (%)",
+  "screen.perfectsandharvester.shortcuts": "K = Statistics dashboard | L = HUD editor (rebind in Controls)",
+  "screen.perfectsandharvester.hud_editor": "HUD Editor",
+  "screen.perfectsandharvester.hud_editor_hint": "Adjust position and size – the preview uses your live statistics.",
+  "screen.perfectsandharvester.hud_reset": "Reset",
+  "screen.perfectsandharvester.dashboard": "Statistics Dashboard",
+  "screen.perfectsandharvester.dashboard_subtitle": "Session, lifetime totals and performance"
 }

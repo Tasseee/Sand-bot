@@ -1,6 +1,8 @@
 {
   "key.perfectsandharvester.toggle": "Perfect Sand Harvester AN/AUS",
   "key.perfectsandharvester.settings": "Perfect Sand Harvester Einstellungen",
+  "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistik-Dashboard",
+  "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD-Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
   "screen.perfectsandharvester.title": "Perfect Sand Harvester 5.0",
   "screen.perfectsandharvester.description": "Funktionen und Einstellungen",
@@ -23,5 +25,21 @@
   "screen.perfectsandharvester.food_level": "Essen ab Hungerwert",
   "screen.perfectsandharvester.next": "Weiter",
   "screen.perfectsandharvester.back": "Zurück",
-  "screen.perfectsandharvester.done": "Fertig"
+  "screen.perfectsandharvester.done": "Fertig",
+  "screen.perfectsandharvester.player_safety": "Spieler-Erkennung",
+  "screen.perfectsandharvester.player_auto_rtp": "Bei Spieler automatisch RTP",
+  "screen.perfectsandharvester.auto_pause_disconnect": "Bei Verbindungsabbruch pausieren",
+  "screen.perfectsandharvester.smart_notifications": "Smart Notifications",
+  "screen.perfectsandharvester.performance_monitor": "Performance-Monitor",
+  "screen.perfectsandharvester.achievements": "Achievements",
+  "screen.perfectsandharvester.player_radius": "Spieler-Erkennungsradius",
+  "screen.perfectsandharvester.hud_x": "HUD X-Position",
+  "screen.perfectsandharvester.hud_y": "HUD Y-Position",
+  "screen.perfectsandharvester.hud_scale": "HUD-Größe (%)",
+  "screen.perfectsandharvester.shortcuts": "K = Statistik-Dashboard | L = HUD-Editor (Tasten in Steuerung änderbar)",
+  "screen.perfectsandharvester.hud_editor": "HUD-Editor",
+  "screen.perfectsandharvester.hud_editor_hint": "Passe Position und Größe an – die Vorschau zeigt deine Live-Statistiken.",
+  "screen.perfectsandharvester.hud_reset": "Zurücksetzen",
+  "screen.perfectsandharvester.dashboard": "Statistik-Dashboard",
+  "screen.perfectsandharvester.dashboard_subtitle": "Session, Gesamtwerte und Performance"
 }

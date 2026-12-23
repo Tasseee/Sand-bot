@@ -24,20 +24,25 @@ public final class PshHud {
 
     public void render(DrawContext ctx, MinecraftClient client, HudStatus current,
                        long totalSand, long sessionSand, long sessionItems, long sessionRtp,
-                       long elapsedSeconds) {
+                       long elapsedSeconds, int hudX, int hudY, int scalePercent) {
         long now = System.nanoTime();
         updateValues(totalSand, sessionSand, sessionItems, sessionRtp, elapsedSeconds);
         int accent = updateStatus(current, now);
         float transition = Math.min(1f, (now - statusChanged) / (float) TRANSITION_NANOS);
         float pulseTime = (now % 3_600_000_000_000L) / 1_000_000_000f;
         TextRenderer font = client.textRenderer;
-
+        float scale = Math.max(0.70f, Math.min(1.50f, scalePercent / 100.0f));
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(hudX, hudY);
+        ctx.getMatrices().scale(scale, scale);
+        ctx.getMatrices().translate(-X, -Y);
         panel(ctx);
         drawHeader(ctx, font);
         drawStatus(ctx, font, accent, transition, pulseTime);
         drawHero(ctx, font, pulseTime);
         drawTiles(ctx, font);
         drawFooter(ctx, font, accent);
+        ctx.getMatrices().popMatrix();
     }
 
     private void updateValues(long total, long sand, long items, long rtp, long elapsed) {

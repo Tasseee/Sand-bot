@@ -1,4 +1,4 @@
-# Perfect Sand Harvester 5.0
+# Perfect Sand Harvester 6.0
 
 Fabric client mod for Minecraft **1.21.11**.
 
@@ -15,10 +15,22 @@ Fabric client mod for Minecraft **1.21.11**.
 
 - **Right Shift** toggles the harvester on/off.
 - **J** opens the settings screen.
+- **K** opens the statistics dashboard.
+- **L** opens the live HUD editor. Position and scale are adjustable; keys can be rebound in Minecraft's Controls menu.
 - The settings screen has a feature page and a tuning page. Changes are saved to the local JSON config.
 - HugoSMP mode can be disabled independently. With it off, the mod does not run `/order sand` and skips the extra RTP-menu click.
 
-## Upgrades in 5.0
+## Upgrades in 6.0
+
+- Movable and scalable live HUD with an in-game preview editor.
+- Statistics dashboard for session totals, lifetime totals, achievement progress and average sand-scan time.
+- Smart HUD notifications for status and event messages.
+- Player safety detection: when another visible player enters the configured radius, farming pauses and can automatically trigger RTP. The mod does not turn toward or repeatedly crouch at other players.
+- Automatic pause when the player disconnects, preventing farming from silently resuming after reconnect.
+- Achievement notifications for lifetime sand milestones.
+- Rebindable dashboard and HUD-editor keybinds through Minecraft Controls.
+- Configurable player-detection radius, HUD position and HUD scale.
+
 
 - A* pathfinding for reaching sand and dropped items, with the previous safe-direction movement as fallback.
 - Smart inventory capacity detection: a partially filled sand stack still counts as available space.
@@ -40,7 +52,7 @@ Every push to `main` starts the GitHub Actions build.
 4. Download the `perfectsandharvester-jar` artifact.
 5. Put the release JAR into your Minecraft 1.21.11 mods folder together with Fabric API.
 
-Pushing a tag such as `v5.0.0` also creates a GitHub Release and attaches the remapped JAR automatically.
+Pushing a tag such as `v6.0.0` also creates a GitHub Release and attaches the remapped JAR automatically.
 
 ## Build locally on Windows
 

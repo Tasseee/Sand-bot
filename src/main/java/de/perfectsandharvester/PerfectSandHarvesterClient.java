@@ -431,6 +431,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 if (pickupSweepCollectedTargets < MAX_ITEM_TARGETS_PER_SWEEP
                         && findNearestItem(client, config.itemSearchRadius) != null) {
                     stopMining(client);
+                    stopMovement(client);
                     return;
                 }
                 finishPickupSweep(client);
@@ -1003,6 +1004,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pickupSweepActive = false;
         minedSinceLastPickupSweep = 0;
         pickupSweepCollectedTargets = 0;
+        clearItemTarget();
         clearPath();
         stopMovement(client);
     }

@@ -78,7 +78,7 @@ public final class PshHud {
         c.fill(X + PAD, Y + 48, X + WIDTH - PAD, Y + 49, 0x404FD6C4);
         for (int i = 0; i < 3; i++) {
             int tx = X + PAD + i * (TILE + GAP);
-            c.fill(tx, Y + 88, tx + TILE, Y + 112, 0x261FFFFFF);
+            c.fill(tx, Y + 88, tx + TILE, Y + 112, 0x1AFFFFFF);
         }
         c.fill(X + PAD + 2, Y + 115, X + WIDTH - PAD - 2, Y + 116, 0x28FFFFFF);
     }

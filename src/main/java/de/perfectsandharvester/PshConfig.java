@@ -48,6 +48,7 @@ public class PshConfig {
     public boolean soundFeedback = true;
 
     // HugoSMP order menu settings. Slots are container-relative, not player-inventory slots.
+    public boolean hugoSmpEnabled = true;
     public boolean autoOrderOnFullInventory = true;
     public String orderCommand = "order sand";
     public int orderMenuSlots = 54;

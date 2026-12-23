@@ -235,7 +235,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         Box monsterBox = player.getBoundingBox().expand(config.dangerMobRadius);
-        if (!client.world.getEntitiesByClass(Monster.class, monsterBox, Entity::isAlive).isEmpty()) {
+        if (!client.world.getEntitiesByClass(Monster.class, monsterBox, monster -> monster.isAlive()).isEmpty()) {
             triggerRtp(client, "Monster in der Nähe");
             return;
         }
@@ -1005,7 +1005,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void playSound(MinecraftClient client, float pitch) {
         if (config.soundFeedback && client.player != null) {
-            client.player.playSound(SoundEvents.ENTITY_ENDERMAN_TELEPORT.value(), 1.0f, pitch);
+            client.player.playSound(SoundEvents.ENTITY_ENDERMAN_TELEPORT, 1.0f, pitch);
         }
     }
 

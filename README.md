@@ -11,9 +11,16 @@ Fabric client mod for Minecraft **1.21.11**.
 - Fabric API: 0.141.7+1.21.11
 - Fabric Loom Remap: 1.14.10
 
+## Controls
+
+- **Right Shift** toggles the harvester on/off.
+- **J** opens the settings screen.
+- In the settings screen, click **HugoSMP mode** to enable or disable HugoSMP-specific automation. The choice is saved to the local config.
+- With HugoSMP mode disabled, the mod does not run `/order sand` and does not click the RTP menu. When inventory is full, farming pauses.
+
 ## Features
 
-- Toggle with **H**.
+- Search nearby normal sand and mine it with a suitable hotbar shovel.
 - Search nearby normal sand and mine it with a suitable hotbar shovel.
 - Pick up nearby item entities.
 - Pause while a GUI is open.

@@ -68,6 +68,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int BLOCKS_PER_PICKUP_SWEEP = 4;
     private static final int MAX_ITEM_TARGETS_PER_SWEEP = 5;
+    private static final int MAX_PICKUP_SWEEP_TICKS = 160;
     private static final int BREAK_CONFIRMATION_TICKS = 7;
     private static final int NEXT_TARGET_SCAN_DELAY_TICKS = 1;
 
@@ -123,6 +124,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private double lastItemDistance = Double.MAX_VALUE;
     private int minedSinceLastPickupSweep;
     private int pickupSweepCollectedTargets;
+    private int pickupSweepTicks;
     private boolean pickupSweepActive;
     private final Set<Integer> blockedItemIds = new HashSet<>();
     private int blockedItemClearTicks;
@@ -314,7 +316,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pendingPickupItem = null;
         pendingPickupInventoryCount = pendingPickupMissingTicks = 0;
         lastItemDistance = Double.MAX_VALUE;
-        minedSinceLastPickupSweep = pickupSweepCollectedTargets = 0;
+        minedSinceLastPickupSweep = pickupSweepCollectedTargets = pickupSweepTicks = 0;
         pickupSweepActive = false;
         blockedItemIds.clear();
         blockedItemClearTicks = 0;
@@ -426,6 +428,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (!pickupSweepActive && minedSinceLastPickupSweep >= BLOCKS_PER_PICKUP_SWEEP) {
             pickupSweepActive = true;
             pickupSweepCollectedTargets = 0;
+            pickupSweepTicks = 0;
+        }
+        // Never let an item sweep hold the farm indefinitely. Skip its current
+        // target after eight seconds and return to normal sand mining.
+        if (pickupSweepActive && ++pickupSweepTicks >= MAX_PICKUP_SWEEP_TICKS) {
+            if (targetItemId != -1) blockedItemIds.add(targetItemId);
+            finishPickupSweep(client);
         }
         if (pickupSweepActive) {
             if (pickupSweepCollectedTargets >= MAX_ITEM_TARGETS_PER_SWEEP) {
@@ -1018,6 +1027,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pickupSweepActive = false;
         minedSinceLastPickupSweep = 0;
         pickupSweepCollectedTargets = 0;
+        pickupSweepTicks = 0;
         clearItemTarget();
         clearPath();
         stopMovement(client);

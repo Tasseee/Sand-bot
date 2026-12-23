@@ -40,6 +40,7 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -83,6 +84,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int scanTicks;
 
     private BlockPos targetSand;
+    private BlockPos miningTarget;
+    private BlockPos pendingBreakTarget;
+    private int pendingBreakTicks;
+    private int sandAimFailureTicks;
     private int sandStuckTicks;
     private double lastSandDistance = Double.MAX_VALUE;
     private final List<BlockPos> sandCache = new ArrayList<>();
@@ -197,11 +202,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 || client.currentScreen instanceof PshHudEditorScreen
                 || client.currentScreen instanceof PshStatsScreen) {
             stopMovement(client);
+            stopMining(client);
             return;
         }
 
         if (client.player == null || client.world == null) {
             stopMovement(client);
+            stopMining(client);
             if (config.autoPauseOnDisconnect && state != State.IDLE) {
                 state = State.IDLE;
                 resetTracking();
@@ -223,10 +230,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (config.chatPause && client.currentScreen instanceof ChatScreen) {
             stopMovement(client);
+            stopMining(client);
             return;
         }
         if (state == State.ACTIVE && client.currentScreen != null) {
             stopMovement(client);
+            stopMining(client);
             return;
         }
 
@@ -270,6 +279,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void resetTracking() {
         stateTicks = scanTicks = sandStuckTicks = 0;
         targetSand = null;
+        miningTarget = null;
+        pendingBreakTarget = null;
+        pendingBreakTicks = 0;
+        sandAimFailureTicks = 0;
         lastSandDistance = Double.MAX_VALUE;
         targetItemId = -1;
         itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
@@ -297,6 +310,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (config.dimensionCheck && client.world.getRegistryKey() != World.OVERWORLD) {
             stopMovement(client);
+            stopMining(client);
             sendMessage(client, "§cFalsche Dimension – Mod pausiert");
             state = State.IDLE;
             saveStats();
@@ -350,15 +364,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (eatingTicks > 0) {
             eatingTicks--;
             stopMovement(client);
+            stopMining(client);
             if (eatingTicks == 0) finishEating(client);
             return;
         }
         if (config.autoEat && player.getHungerManager().getFoodLevel() <= config.eatAtFoodLevel) {
+            stopMining(client);
             handleEating(client);
             return;
         }
         if (isInventoryFull(player)) {
             stopMovement(client);
+            stopMining(client);
             if (config.hugoSmpEnabled && config.autoOrderOnFullInventory) {
                 triggerOrder(client);
             } else {
@@ -375,7 +392,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             stopMovement(client);
             return;
         }
-        if (handleItemPickup(client)) return;
+        if (handleItemPickup(client)) {
+            stopMining(client);
+            return;
+        }
         handleSandFarming(client);
     }
 
@@ -526,6 +546,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void triggerRtp(MinecraftClient client, String reason) {
         stopMovement(client);
+        stopMining(client);
         targetSand = null;
         targetItemId = -1;
         clearPath();
@@ -914,16 +935,50 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void handleSandFarming(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
-        if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
+
+        // A client can predict a break before the server confirms it. Wait for the
+        // server update before counting the block or selecting the next target.
+        if (pendingBreakTarget != null) {
+            BlockPos pending = pendingBreakTarget;
+            if (client.world.getBlockState(pending).isOf(Blocks.SAND)) {
+                targetSand = pending;
+                if (!sandCache.contains(pending)) sandCache.add(pending);
+                pendingBreakTarget = null;
+                pendingBreakTicks = 0;
+                sandAimFailureTicks = 0;
+                sandStuckTicks = 0;
+                lastSandDistance = Double.MAX_VALUE;
+                stopMining(client);
+                stopMovement(client);
+                return;
+            }
+
+            if (--pendingBreakTicks > 0) {
+                stopMovement(client);
+                return;
+            }
+
             statSand++;
             sessionSand++;
             checkAchievements(client);
-            sandCache.remove(targetSand);
+            sandCache.remove(pending);
             targetSand = null;
+            pendingBreakTarget = null;
+            pendingBreakTicks = 0;
+            sandAimFailureTicks = 0;
             sandStuckTicks = 0;
             lastSandDistance = Double.MAX_VALUE;
             stuckRecoveryCount = 0;
             clearPath();
+            return;
+        }
+
+        if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
+            pendingBreakTarget = targetSand.toImmutable();
+            pendingBreakTicks = 12;
+            stopMining(client);
+            stopMovement(client);
+            return;
         }
 
         if (targetSand == null) {
@@ -937,23 +992,39 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             targetSand = findNearestSand(client);
             if (config.performanceMonitorEnabled) recordScanTime(System.nanoTime() - scanStartedAt);
             if (targetSand == null) {
+                stopMining(client);
                 stopMovement(client);
                 triggerRtp(client, "Kein Sand in Reichweite");
                 return;
             }
+            sandAimFailureTicks = 0;
         }
 
         double distance = Math.sqrt(player.squaredDistanceTo(targetSand.toCenterPos()));
-        if (distance < lastSandDistance - 0.1) {
+        double effectiveMiningRange = config.miningRange;
+        if (client.interactionManager != null) {
+            effectiveMiningRange = Math.min(effectiveMiningRange,
+                    Math.max(1.0, client.interactionManager.getReachDistance() - 0.35));
+        }
+
+        if (distance <= effectiveMiningRange) {
+            // Do not run anti-stuck while the player is already at a mining position.
+            sandStuckTicks = 0;
+            lastSandDistance = distance;
+            stuckRecoveryCount = 0;
+        } else if (distance < lastSandDistance - 0.1) {
             lastSandDistance = distance;
             sandStuckTicks = 0;
             stuckRecoveryCount = 0;
-        } else sandStuckTicks++;
+        } else {
+            sandStuckTicks++;
+        }
 
         if (sandStuckTicks > config.maxStuckTicks) {
             if (config.antiStuckEnabled) {
                 handleStuckRecovery(client, "Sand-Ziel");
             } else {
+                stopMining(client);
                 targetSand = null;
                 sandStuckTicks = 0;
                 lastSandDistance = Double.MAX_VALUE;
@@ -963,20 +1034,60 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             return;
         }
 
-        if (distance <= config.miningRange) {
+        if (distance <= effectiveMiningRange) {
             stopMovement(client);
             if (!selectBestShovel(player)) {
+                stopMining(client);
                 sendMessage(client, "§cKeine Schaufel in der Hotbar – Mod pausiert");
                 state = State.IDLE;
                 releaseAllKeys(client);
                 return;
             }
-            lookAtBlock(player, targetSand);
+
+            if (!turnTowardBlock(player, targetSand)) {
+                stopMining(client);
+                return;
+            }
+
             if (client.interactionManager != null) {
-                client.interactionManager.updateBlockBreakingProgress(targetSand, Direction.UP);
+                var raycast = player.raycast(client.interactionManager.getReachDistance(), 1.0f, false);
+                if (!(raycast instanceof BlockHitResult blockHit)
+                        || !blockHit.getBlockPos().equals(targetSand)) {
+                    stopMining(client);
+
+                    if (raycast instanceof BlockHitResult otherHit
+                            && client.world.getBlockState(otherHit.getBlockPos()).isOf(Blocks.SAND)) {
+                        targetSand = otherHit.getBlockPos().toImmutable();
+                        if (!sandCache.contains(targetSand)) sandCache.add(targetSand);
+                        sandAimFailureTicks = 0;
+                    } else {
+                        sandAimFailureTicks++;
+                        if (sandAimFailureTicks >= 20) {
+                            sandCache.remove(targetSand);
+                            targetSand = null;
+                            sandAimFailureTicks = 0;
+                            clearPath();
+                            stopMovement(client);
+                        } else {
+                            double closerRange = Math.max(1.0,
+                                    Math.min(effectiveMiningRange - 0.75, distance - 0.25));
+                            walkToPoint(client, targetSand.toCenterPos(), closerRange);
+                        }
+                    }
+                    return;
+                }
+
+                sandAimFailureTicks = 0;
+                if (!targetSand.equals(miningTarget)) {
+                    stopMining(client);
+                    if (!client.interactionManager.attackBlock(targetSand, blockHit.getSide())) return;
+                    miningTarget = targetSand.toImmutable();
+                }
+                client.interactionManager.updateBlockBreakingProgress(targetSand, blockHit.getSide());
             }
         } else {
-            walkToPoint(client, targetSand.toCenterPos(), config.miningRange);
+            stopMining(client);
+            walkToPoint(client, targetSand.toCenterPos(), effectiveMiningRange);
         }
     }
 
@@ -993,7 +1104,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (sandCacheAge > 0) sandCacheAge--;
 
         BlockPos best = null;
-        double bestDistance = Double.MAX_VALUE;
+        double bestScore = Double.MAX_VALUE;
         var iterator = sandCache.iterator();
         while (iterator.hasNext()) {
             BlockPos candidate = iterator.next();
@@ -1001,9 +1112,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 iterator.remove();
                 continue;
             }
-            double distance = player.squaredDistanceTo(candidate.toCenterPos());
-            if (distance < bestDistance) {
-                bestDistance = distance;
+            Vec3d toCandidate = candidate.toCenterPos().subtract(player.getPos());
+            double distance = toCandidate.length();
+            float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
+            double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 3.5;
+            double score = distance + turnPenalty;
+            if (score < bestScore) {
+                bestScore = score;
                 best = candidate;
             }
         }
@@ -1034,6 +1149,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void handleStuckRecovery(MinecraftClient client, String targetName) {
         stopMovement(client);
+        stopMining(client);
+        if (targetSand != null) sandCache.remove(targetSand);
         targetSand = null;
         clearItemTarget();
         sandStuckTicks = 0;
@@ -1042,10 +1159,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stuckRecoveryCount++;
 
         if (stuckRecoveryCount <= config.antiStuckRecoveryAttempts) {
-            client.player.setYaw(client.player.getYaw() + (stuckRecoveryCount % 2 == 0 ? 90.0f : -90.0f));
             pauseTicks = 12;
-            sendMessage(client, "§eAnti-Stuck: neuer Wegversuch (" + stuckRecoveryCount
-                    + "/" + config.antiStuckRecoveryAttempts + ") – " + targetName);
+            sendMessage(client, "§eAnti-Stuck: unerreichbares Ziel übersprungen ("
+                    + stuckRecoveryCount + "/" + config.antiStuckRecoveryAttempts + ") – " + targetName);
             return;
         }
 
@@ -1253,16 +1369,24 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return 0;
     }
 
-    private void lookAtBlock(ClientPlayerEntity player, BlockPos pos) {
+    private boolean turnTowardBlock(ClientPlayerEntity player, BlockPos pos) {
         Vec3d difference = Vec3d.ofCenter(pos).subtract(player.getEyePos());
         double length = difference.length();
-        if (length < 0.001) return;
-        float yaw = (float) Math.toDegrees(Math.atan2(-difference.x, difference.z));
-        float pitch = (float) Math.toDegrees(Math.asin(-difference.y / length));
-        player.setYaw(yaw);
-        player.setPitch(pitch);
-        lastSetYaw = yaw;
+        if (length < 0.001) return true;
+
+        float targetYaw = (float) Math.toDegrees(Math.atan2(-difference.x, difference.z));
+        float targetPitch = (float) Math.toDegrees(Math.asin(-difference.y / length));
+        float yawDelta = normalizeAngle(targetYaw - player.getYaw());
+        float pitchDelta = targetPitch - player.getPitch();
+
+        float yawStep = Math.max(-18.0f, Math.min(18.0f, yawDelta));
+        float pitchStep = Math.max(-14.0f, Math.min(14.0f, pitchDelta));
+        player.setYaw(player.getYaw() + yawStep);
+        player.setPitch(Math.max(-90.0f, Math.min(90.0f, player.getPitch() + pitchStep)));
+
+        lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
+        return Math.abs(yawDelta) <= 2.0f && Math.abs(pitchDelta) <= 2.0f;
     }
 
     private void walkTowardDirection(MinecraftClient client, double dx, double dz) {
@@ -1291,9 +1415,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             return;
         }
 
-        player.setYaw(chosenYaw);
-        lastSetYaw = chosenYaw;
+        float yawDifference = normalizeAngle(chosenYaw - player.getYaw());
+        float turnStep = Math.max(-18.0f, Math.min(18.0f, yawDifference));
+        player.setYaw(player.getYaw() + turnStep);
+        lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
+        if (Math.abs(yawDifference) > 30.0f) {
+            stopMovement(client);
+            return;
+        }
         client.options.forwardKey.setPressed(true);
         client.options.jumpKey.setPressed(needsJump(client, player, nx, nz)
                 || player.isTouchingWater() || player.isSwimming());
@@ -1378,7 +1508,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void releaseAllKeys(MinecraftClient client) {
         stopMovement(client);
+        stopMining(client);
         client.options.useKey.setPressed(false);
+    }
+
+    private void stopMining(MinecraftClient client) {
+        if (client.interactionManager != null
+                && (miningTarget != null || client.interactionManager.isBreakingBlock())) {
+            client.interactionManager.cancelBlockBreaking();
+        }
+        miningTarget = null;
     }
 
     private void tickBlockedItems() {

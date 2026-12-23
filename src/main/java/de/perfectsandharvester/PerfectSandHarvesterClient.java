@@ -34,6 +34,7 @@ import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.mob.GhastEntity;
 import net.minecraft.entity.mob.Monster;
 import net.minecraft.entity.mob.WardenEntity;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.slot.SlotActionType;
@@ -46,6 +47,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import org.lwjgl.glfw.GLFW;
 
@@ -85,8 +87,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private BlockPos targetSand;
     private BlockPos miningTarget;
+    private int miningTargetInitialColumnCount;
     private BlockPos pendingBreakTarget;
-    private int pendingBreakTicks;
+    private int pendingBreakInitialColumnCount;
+    private int pendingBreakStableTicks;
     private int sandAimFailureTicks;
     private int sandStuckTicks;
     private double lastSandDistance = Double.MAX_VALUE;
@@ -104,6 +108,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int itemStuckTicks;
     private int itemPickupWaitTicks;
     private int pendingItemCount;
+    private Item pendingPickupItem;
+    private int pendingPickupInventoryCount;
+    private int pendingPickupMissingTicks;
     private double lastItemDistance = Double.MAX_VALUE;
     private final Set<Integer> blockedItemIds = new HashSet<>();
     private int blockedItemClearTicks;
@@ -280,8 +287,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stateTicks = scanTicks = sandStuckTicks = 0;
         targetSand = null;
         miningTarget = null;
+        miningTargetInitialColumnCount = 0;
         pendingBreakTarget = null;
-        pendingBreakTicks = 0;
+        pendingBreakInitialColumnCount = 0;
+        pendingBreakStableTicks = 0;
         sandAimFailureTicks = 0;
         lastSandDistance = Double.MAX_VALUE;
         targetItemId = -1;
@@ -857,13 +866,23 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (targetItemId != -1) {
             Entity entity = client.world.getEntityById(targetItemId);
-            if (entity instanceof ItemEntity item && item.isAlive()) target = item;
-            else {
-                if (itemPickupWaitTicks > 0) {
-                    statItems += pendingItemCount;
-                    sessionItems += pendingItemCount;
+            if (entity instanceof ItemEntity item && item.isAlive()) {
+                target = item;
+            } else {
+                int gained = reconcilePickupInventory(player);
+                if (gained > 0) {
+                    clearItemTarget();
+                    return false;
                 }
+                if (pendingPickupMissingTicks++ < 10) {
+                    stopMovement(client);
+                    return true;
+                }
+                // Do not count disappearance alone: the item may have despawned or
+                // another player may have collected it.
+                blockedItemIds.add(targetItemId);
                 clearItemTarget();
+                return false;
             }
         }
 
@@ -872,17 +891,23 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (target != null) {
                 targetItemId = target.getId();
                 pendingItemCount = target.getStack().getCount();
+                pendingPickupItem = target.getStack().getItem();
+                pendingPickupInventoryCount = countInventoryItem(player, pendingPickupItem);
+                pendingPickupMissingTicks = 0;
                 itemStuckTicks = itemPickupWaitTicks = 0;
                 lastItemDistance = Double.MAX_VALUE;
             }
         }
         if (target == null) return false;
 
+        pendingItemCount = Math.max(pendingItemCount, target.getStack().getCount());
+        reconcilePickupInventory(player);
+
         double distance = Math.sqrt(player.squaredDistanceTo(target));
-        if (distance <= config.itemPickupRange) {
+        if (distance <= 0.8) {
             stopMovement(client);
             itemPickupWaitTicks++;
-            if (itemPickupWaitTicks > 20) {
+            if (itemPickupWaitTicks > 35) {
                 blockedItemIds.add(target.getId());
                 clearItemTarget();
                 return false;
@@ -895,7 +920,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             lastItemDistance = distance;
             itemStuckTicks = 0;
             stuckRecoveryCount = 0;
-        } else itemStuckTicks++;
+        } else {
+            itemStuckTicks++;
+        }
 
         if (itemStuckTicks > config.maxStuckTicks) {
             if (config.antiStuckEnabled) {
@@ -906,13 +933,43 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
             return false;
         }
-        walkToPoint(client, new Vec3d(target.getX(), target.getY(), target.getZ()), config.itemPickupRange);
+
+        // Move closer than the previous 1.5-block stand-off distance.
+        walkToPoint(client, new Vec3d(target.getX(), target.getY(), target.getZ()), 0.35);
         return true;
+    }
+
+    private int reconcilePickupInventory(ClientPlayerEntity player) {
+        if (pendingPickupItem == null) return 0;
+        int now = countInventoryItem(player, pendingPickupItem);
+        int gained = Math.max(0, now - pendingPickupInventoryCount);
+        if (gained <= 0) return 0;
+
+        int confirmed = Math.min(gained, Math.max(0, pendingItemCount));
+        if (confirmed > 0) {
+            statItems += confirmed;
+            sessionItems += confirmed;
+            pendingItemCount -= confirmed;
+        }
+        pendingPickupInventoryCount = now;
+        return confirmed;
+    }
+
+    private int countInventoryItem(ClientPlayerEntity player, Item item) {
+        int count = 0;
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack stack = player.getInventory().getStack(slot);
+            if (stack.isOf(item)) count += stack.getCount();
+        }
+        return count;
     }
 
     private void clearItemTarget() {
         targetItemId = -1;
         itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
+        pendingPickupItem = null;
+        pendingPickupInventoryCount = 0;
+        pendingPickupMissingTicks = 0;
         lastItemDistance = Double.MAX_VALUE;
     }
 
@@ -922,11 +979,18 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         List<ItemEntity> items = client.world.getEntitiesByClass(
                 ItemEntity.class, box, item -> item.isAlive() && !blockedItemIds.contains(item.getId()));
         ItemEntity nearest = null;
-        double nearestDistance = Double.MAX_VALUE;
+        double bestScore = Double.MAX_VALUE;
         for (ItemEntity item : items) {
-            double distance = player.squaredDistanceTo(item);
-            if (distance < nearestDistance) {
-                nearestDistance = distance;
+            double dx = item.getX() - player.getX();
+            double dy = item.getY() - player.getY();
+            double dz = item.getZ() - player.getZ();
+            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            float itemYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            double turnPenalty = Math.abs(normalizeAngle(itemYaw - player.getYaw())) / 180.0 * 2.5;
+            double verticalPenalty = Math.abs(dy) * 0.6;
+            double score = distance + turnPenalty + verticalPenalty;
+            if (score < bestScore) {
+                bestScore = score;
                 nearest = item;
             }
         }
@@ -936,35 +1000,46 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void handleSandFarming(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
 
-        // A client can predict a break before the server confirms it. Wait for the
-        // server update before counting the block or selecting the next target.
+        // Wait for a stable server-side change before counting a broken block.
+        // If falling sand fills the same coordinate, compare the vertical column
+        // to the count captured when mining began.
         if (pendingBreakTarget != null) {
             BlockPos pending = pendingBreakTarget;
-            if (client.world.getBlockState(pending).isOf(Blocks.SAND)) {
+            boolean stillSand = client.world.getBlockState(pending).isOf(Blocks.SAND);
+            boolean columnReduced = stillSand
+                    && countSandColumn(client.world, pending) < pendingBreakInitialColumnCount;
+
+            if (stillSand && !columnReduced) {
+                // Server rollback: the block returned and the column is unchanged.
                 targetSand = pending;
                 if (!sandCache.contains(pending)) sandCache.add(pending);
                 pendingBreakTarget = null;
-                pendingBreakTicks = 0;
+                pendingBreakInitialColumnCount = 0;
+                pendingBreakStableTicks = 0;
                 sandAimFailureTicks = 0;
                 sandStuckTicks = 0;
                 lastSandDistance = Double.MAX_VALUE;
                 stopMining(client);
                 stopMovement(client);
+                pauseTicks = Math.max(pauseTicks, 2);
                 return;
             }
 
-            if (--pendingBreakTicks > 0) {
+            if (++pendingBreakStableTicks < 12) {
                 stopMovement(client);
                 return;
             }
 
+            // Confirmed: the target stayed gone, or a block above fell into its
+            // place and the sand column became shorter.
             statSand++;
             sessionSand++;
             checkAchievements(client);
             sandCache.remove(pending);
             targetSand = null;
             pendingBreakTarget = null;
-            pendingBreakTicks = 0;
+            pendingBreakInitialColumnCount = 0;
+            pendingBreakStableTicks = 0;
             sandAimFailureTicks = 0;
             sandStuckTicks = 0;
             lastSandDistance = Double.MAX_VALUE;
@@ -975,7 +1050,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
             pendingBreakTarget = targetSand.toImmutable();
-            pendingBreakTicks = 12;
+            pendingBreakInitialColumnCount = Math.max(1, miningTargetInitialColumnCount);
+            pendingBreakStableTicks = 0;
             stopMining(client);
             stopMovement(client);
             return;
@@ -1080,7 +1156,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 sandAimFailureTicks = 0;
                 if (!targetSand.equals(miningTarget)) {
                     stopMining(client);
-                    if (!client.interactionManager.attackBlock(targetSand, blockHit.getSide())) return;
+                    miningTargetInitialColumnCount = countSandColumn(client.world, targetSand);
+                    if (!client.interactionManager.attackBlock(targetSand, blockHit.getSide())) {
+                        miningTargetInitialColumnCount = 0;
+                        return;
+                    }
                     miningTarget = targetSand.toImmutable();
                 }
                 client.interactionManager.updateBlockBreakingProgress(targetSand, blockHit.getSide());
@@ -1105,6 +1185,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
+        BlockPos bestVisible = null;
+        double bestVisibleScore = Double.MAX_VALUE;
+        double reach = player.getBlockInteractionRange();
         var iterator = sandCache.iterator();
         while (iterator.hasNext()) {
             BlockPos candidate = iterator.next();
@@ -1115,14 +1198,40 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             Vec3d toCandidate = candidate.toCenterPos().subtract(new Vec3d(player.getX(), player.getY(), player.getZ()));
             double distance = toCandidate.length();
             float candidateYaw = (float) Math.toDegrees(Math.atan2(-toCandidate.x, toCandidate.z));
-            double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 3.5;
-            double score = distance + turnPenalty;
+            double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 4.0;
+            double verticalPenalty = Math.abs(toCandidate.y) * 0.35;
+            double score = distance + turnPenalty + verticalPenalty;
             if (score < bestScore) {
                 bestScore = score;
                 best = candidate;
             }
+            if (player.getEyePos().distanceTo(candidate.toCenterPos()) <= reach
+                    && canSeeSandBlock(client, candidate) && score < bestVisibleScore) {
+                bestVisibleScore = score;
+                bestVisible = candidate;
+            }
         }
-        return best;
+        return bestVisible != null ? bestVisible : best;
+    }
+
+    private boolean canSeeSandBlock(MinecraftClient client, BlockPos pos) {
+        ClientPlayerEntity player = client.player;
+        BlockHitResult hit = client.world.raycast(new RaycastContext(
+                player.getEyePos(), pos.toCenterPos(),
+                RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,
+                player
+        ));
+        return hit.getBlockPos().equals(pos);
+    }
+
+    private int countSandColumn(World world, BlockPos base) {
+        int count = 0;
+        for (int y = base.getY(); y <= world.getTopYInclusive(); y++) {
+            if (!world.getBlockState(new BlockPos(base.getX(), y, base.getZ())).isOf(Blocks.SAND)) break;
+            count++;
+        }
+        return count;
     }
 
     private void refreshSandCache(MinecraftClient client, BlockPos origin) {
@@ -1518,6 +1627,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             client.interactionManager.cancelBlockBreaking();
         }
         miningTarget = null;
+        miningTargetInitialColumnCount = 0;
     }
 
     private void tickBlockedItems() {

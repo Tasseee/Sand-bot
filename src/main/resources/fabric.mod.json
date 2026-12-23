@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "perfectsandharvester",
-  "version": "\${version}",
+  "version": "${version}",
   "name": "Perfect Sand Harvester",
   "description": "Client-side sand farming helper with configurable RTP and order menu automation.",
   "authors": ["Tasseee"],

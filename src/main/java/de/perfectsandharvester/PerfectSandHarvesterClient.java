@@ -11,6 +11,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.render.RenderTickCounter;
+import de.perfectsandharvester.hud.PshHud;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -65,6 +66,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static KeyBinding toggleKey;
     private static KeyBinding settingsKey;
     private PshConfig config = new PshConfig();
+    private final PshHud pshHud = new PshHud();
+    private long sessionElapsedMillis;
+    private long lastSessionTickMillis;
 
     private enum State {
         IDLE, ACTIVE, RTP_DELAY, RTP_WAIT_MENU, RTP_CLICK_MENU, RTP_WAIT_CLOSE,
@@ -209,6 +213,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             resetTracking();
             state = State.ACTIVE;
             sessionStarted = System.currentTimeMillis();
+            sessionElapsedMillis = 0;
+            lastSessionTickMillis = sessionStarted;
             playSound(client, 1.25f);
             sendMessage(client, "§aPerfect Sand Harvester: AN");
         } else {
@@ -1318,23 +1324,25 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         MinecraftClient client = MinecraftClient.getInstance();
         if (!config.statsHudEnabled || client.player == null) return;
 
-        long seconds = sessionStarted <= 0 ? 1
-                : Math.max(1, (System.currentTimeMillis() - sessionStarted) / 1000);
-        long sandPerHour = Math.round(sessionSand * 3600.0 / seconds);
-        String status = state == State.ACTIVE ? "AKTIV"
-                : state == State.IDLE ? "PAUSIERT" : state.name();
-        int left = 8;
-        int top = 8;
-        context.fill(left, top, left + 188, top + 64, 0x99000000);
-        context.drawTextWithShadow(client.textRenderer, "Perfect Sand Harvester 5.0", left + 7, top + 6, 0xFFFFFFFF);
-        context.drawTextWithShadow(client.textRenderer, "Status: " + status, left + 7, top + 18, 0xFF55FF55);
-        context.drawTextWithShadow(client.textRenderer,
-                "Sand: " + sessionSand + "  (" + sandPerHour + "/h)", left + 7, top + 30, 0xFFFFDD55);
-        context.drawTextWithShadow(client.textRenderer,
-                "Items: " + sessionItems + "  |  RTP: " + sessionRtp, left + 7, top + 42, 0xFFFFFFFF);
+        de.perfectsandharvester.hud.PshHud.HudStatus hudStatus =
+                state == State.ACTIVE
+                        ? de.perfectsandharvester.hud.PshHud.HudStatus.ACTIVE
+                        : state == State.IDLE
+                        ? de.perfectsandharvester.hud.PshHud.HudStatus.PAUSED
+                        : state.name().startsWith("RTP")
+                        ? de.perfectsandharvester.hud.PshHud.HudStatus.RTP
+                        : de.perfectsandharvester.hud.PshHud.HudStatus.ORDER;
+
+        pshHud.render(context, client, hudStatus, statSand, sessionSand,
+                sessionItems, sessionRtp, sessionElapsedMillis / 1000L);
     }
 
     private void tickStats(MinecraftClient client) {
+        long now = System.currentTimeMillis();
+        if (sessionStarted > 0 && state != State.IDLE && lastSessionTickMillis > 0) {
+            sessionElapsedMillis += Math.max(0L, now - lastSessionTickMillis);
+        }
+        lastSessionTickMillis = now;
         if (state != State.ACTIVE || config.statsChatInterval <= 0) return;
         statsTicks++;
         if (statsTicks >= config.statsChatInterval) {

@@ -10,7 +10,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.render.RenderTickCounter;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -814,7 +814,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
             return false;
         }
-        walkToPoint(client, target.getPos(), config.itemPickupRange);
+        walkToPoint(client, new Vec3d(target.getX(), target.getY(), target.getZ()), config.itemPickupRange);
         return true;
     }
 
@@ -1314,7 +1314,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         } else blockedItemClearTicks--;
     }
 
-    private void renderHud(DrawContext context, DeltaTracker tickCounter) {
+    private void renderHud(DrawContext context, RenderTickCounter tickCounter) {
         MinecraftClient client = MinecraftClient.getInstance();
         if (!config.statsHudEnabled || client.player == null) return;
 

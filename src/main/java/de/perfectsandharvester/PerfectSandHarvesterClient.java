@@ -55,7 +55,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private PshConfig config = new PshConfig();
 
     private enum State {
-        IDLE, ACTIVE, RTP_DELAY, RTP_WAIT_MENU, RTP_CLICK_MENU,
+        IDLE, ACTIVE, RTP_DELAY, RTP_WAIT_MENU, RTP_CLICK_MENU, RTP_WAIT_CLOSE,
         ORDER_WAIT_MENU, ORDER_SEARCH, ORDER_DELIVER, ORDER_CONFIRM, ORDER_CLOSE
     }
 
@@ -138,6 +138,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             case RTP_DELAY -> handleRtpDelay(client);
             case RTP_WAIT_MENU -> handleRtpWaitMenu(client);
             case RTP_CLICK_MENU -> handleRtpClickMenu(client);
+            case RTP_WAIT_CLOSE -> handleRtpWaitClose(client);
             case ORDER_WAIT_MENU -> handleOrderWaitMenu(client);
             case ORDER_SEARCH -> handleOrderSearch(client);
             case ORDER_DELIVER -> handleOrderDeliver(client);
@@ -426,10 +427,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         boolean clicked = screen.mouseClicked(click, false);
         if (clicked) {
             screen.mouseReleased(click);
-            state = State.RTP_WAIT_MENU;
+            state = State.RTP_WAIT_CLOSE;
             stateTicks = 0;
         } else if (stateTicks > 20) {
             resumeFarming(client, "§eRTP-Button nicht erkannt – setze fort");
+        }
+    }
+
+    private void handleRtpWaitClose(MinecraftClient client) {
+        if (client.currentScreen == null) {
+            resumeFarming(client, "§aRTP abgeschlossen");
+            return;
+        }
+        if (++stateTicks > config.rtpMenuTimeoutTicks) {
+            resumeFarming(client, "§eRTP-Menü blieb offen – setze fort");
         }
     }
 

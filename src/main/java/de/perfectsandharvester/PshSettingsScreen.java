@@ -96,6 +96,12 @@ public final class PshSettingsScreen extends Screen {
                     1, 10, config.sandClusterRadius, value -> config.sandClusterRadius = value);
             addSlider("screen.perfectsandharvester.path_cache", rightX, top + rowGap * 6, columnWidth,
                     4, 40, config.pathCacheTicks, value -> config.pathCacheTicks = value);
+            addSlider("screen.perfectsandharvester.scan_budget", leftX, top + rowGap * 6, columnWidth,
+                    100, 2500, config.sandScanBlocksPerTick, value -> config.sandScanBlocksPerTick = value);
+            addSlider("screen.perfectsandharvester.item_candidates", leftX, top + rowGap * 7, columnWidth,
+                    1, 10, config.itemCandidateLimit, value -> config.itemCandidateLimit = value);
+            addSlider("screen.perfectsandharvester.shovel_reserve", rightX, top + rowGap * 7, columnWidth,
+                    0, 100, config.shovelDurabilityReserve, value -> config.shovelDurabilityReserve = value);
         }
 
         this.addDrawableChild(ButtonWidget.builder(

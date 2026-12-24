@@ -4,7 +4,7 @@
   "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistik-Dashboard",
   "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD-Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
-  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.1",
+  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.2",
   "screen.perfectsandharvester.description": "Funktionen und Einstellungen",
   "screen.perfectsandharvester.features": "Funktionen",
   "screen.perfectsandharvester.tuning": "Reichweite und Verhalten",
@@ -44,5 +44,8 @@
   "screen.perfectsandharvester.dashboard_subtitle": "Session, Gesamtwerte und Performance",
   "screen.perfectsandharvester.route_candidates": "Routen-Kandidaten pro Scan",
   "screen.perfectsandharvester.cluster_radius": "Sand-Cluster-Radius",
-  "screen.perfectsandharvester.path_cache": "Wegpunkt-Cache (Ticks)"
+  "screen.perfectsandharvester.path_cache": "Wegpunkt-Cache (Ticks)",
+  "screen.perfectsandharvester.scan_budget": "Scan-Blöcke pro Tick",
+  "screen.perfectsandharvester.item_candidates": "Item-Routenkandidaten",
+  "screen.perfectsandharvester.shovel_reserve": "Schaufel-Durabilitätsreserve"
 }

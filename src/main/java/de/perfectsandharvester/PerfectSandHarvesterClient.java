@@ -110,6 +110,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private double lastSandDistance = Double.MAX_VALUE;
     // LinkedHashSet keeps scan order while avoiding repeated O(n) duplicate checks.
     private final Set<BlockPos> sandCache = new LinkedHashSet<>();
+    private final Set<BlockPos> sandCacheRebuild = new LinkedHashSet<>();
+    private final Map<BlockPos, Integer> sandColumnCountCache = new HashMap<>();
+    private boolean sandCacheScanActive;
+    private BlockPos sandCacheScanOrigin;
+    private int sandCacheScanRadius;
+    private int sandCacheScanMinY;
+    private int sandCacheScanMaxY;
+    private int sandCacheScanCursor;
     private BlockPos sandCacheCenter;
     private int sandCacheAge;
     private boolean sandCacheBuilt;
@@ -355,6 +363,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stuckRecoveryCount = 0;
         clearPath();
         sandCache.clear();
+        sandCacheRebuild.clear();
+        sandColumnCountCache.clear();
+        sandCacheScanActive = false;
+        sandCacheScanOrigin = null;
+        sandCacheScanCursor = 0;
         sandCacheCenter = null;
         sandCacheAge = 0;
         sandCacheBuilt = false;
@@ -478,6 +491,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 finishPickupSweep(client);
             }
         }
+        tickSandCacheScan(client);
         handleSandFarming(client);
     }
 
@@ -1085,31 +1099,55 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         Box box = player.getBoundingBox().expand(radius);
         List<ItemEntity> items = client.world.getEntitiesByClass(
                 ItemEntity.class, box, item -> item.isAlive() && !blockedItemIds.contains(item.getId()));
-        ItemEntity nearest = null;
-        double bestScore = Double.MAX_VALUE;
+
+        List<ItemCandidate> ranked = new ArrayList<>();
         for (ItemEntity item : items) {
+            ItemStack stack = item.getStack();
+            int availableCapacity = getAvailableItemCapacity(player, stack);
+            if (availableCapacity <= 0) continue;
+
             double dx = item.getX() - player.getX();
             double dy = item.getY() - player.getY();
             double dz = item.getZ() - player.getZ();
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
             float itemYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             double turnPenalty = Math.abs(normalizeAngle(itemYaw - player.getYaw())) / 180.0 * 2.5;
-            int availableCapacity = getAvailableItemCapacity(player, item.getStack());
-            if (availableCapacity <= 0) continue;
             double verticalPenalty = Math.abs(dy) * 1.1;
-            boolean limitedInventory = availableCapacity <= 16;
-            double sandPreference = item.getStack().isOf(Items.SAND)
-                    ? (limitedInventory ? -1.0 : 0.0) : (limitedInventory ? 3.0 : 1.5);
-            double capacityPenalty = item.getStack().getCount() > availableCapacity ? 1.0 : 0.0;
-            double stackPreference = Math.min(1.5, Math.max(0, item.getStack().getCount() - 1) * 0.08);
+            int usefulCount = Math.min(stack.getCount(), availableCapacity);
+            double stackValue = Math.min(2.2, Math.sqrt(usefulCount) * 0.42);
+            double sandPriority = stack.isOf(Items.SAND) ? 1.15 : 0.0;
+            double overflowPenalty = stack.getCount() > availableCapacity ? 1.25 : 0.0;
+            double capacityPressure = availableCapacity <= 16 ? 1.4 : 0.0;
+
             double score = distance + turnPenalty + verticalPenalty
-                    + sandPreference + capacityPenalty - stackPreference;
+                    + overflowPenalty + capacityPressure - stackValue - sandPriority;
+            ranked.add(new ItemCandidate(item, score));
+        }
+
+        ranked.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
+        int limit = Math.min(config.itemCandidateLimit, ranked.size());
+        if (limit == 0) return null;
+
+        List<Vec3d> goals = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            ItemEntity item = ranked.get(i).item;
+            goals.add(new Vec3d(item.getX(), item.getY(), item.getZ()));
+        }
+        List<Double> routeCosts = getMultiTargetPathCosts(client, goals, 0.35);
+
+        ItemEntity best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0; i < limit; i++) {
+            ItemCandidate candidate = ranked.get(i);
+            double routeCost = routeCosts.get(i);
+            if (!Double.isFinite(routeCost)) continue;
+            double score = candidate.baseScore + routeCost * 0.35;
             if (score < bestScore) {
                 bestScore = score;
-                nearest = item;
+                best = candidate.item;
             }
         }
-        return nearest;
+        return best;
     }
 
     private void handleSandFarming(MinecraftClient client) {
@@ -1224,6 +1262,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (targetSand == null) {
                 stopMining(client);
                 stopMovement(client);
+                if (sandCacheScanActive) {
+                    scanTicks = 1;
+                    return;
+                }
                 if (hasTemporarilyBlockedSand(client)) {
                     // Every currently known block has a temporary failure cooldown.
                     // Wait for those short cooldowns instead of starting an unnecessary RTP.
@@ -1388,7 +1430,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             double learnedPenalty = getRegionLearningPenalty(client, candidate);
 
             // A taller column yields more sand without requiring another approach.
-            int columnCount = Math.min(8, countSandColumn(client.world, candidate));
+            int columnCount = Math.min(8, getCachedSandColumnCount(client.world, candidate));
             double columnBonus = Math.max(0, columnCount - 1) * 0.35;
 
             // Prefer continuing a nearby local cluster, but do not force it when
@@ -1441,9 +1483,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         BlockPos chosen = null;
         double chosenRouteScore = Double.MAX_VALUE;
         int checked = Math.min(config.routeCandidateLimit, clusterRanked.size());
+        List<Vec3d> routeTargets = new ArrayList<>(checked);
+        for (int i = 0; i < checked; i++) {
+            routeTargets.add(clusterRanked.get(i).pos.toCenterPos());
+        }
+
+        // One bounded multi-goal Dijkstra traversal replaces up to N separate
+        // A* traversals from the same player position.
+        List<Double> routeCosts = getMultiTargetPathCosts(client, routeTargets, config.miningRange);
         for (int i = 0; i < checked; i++) {
             SandCandidate candidate = clusterRanked.get(i);
-            double routeCost = getMiningApproachPathCost(client, candidate.pos);
+            double routeCost = routeCosts.get(i);
+            double eyeDistance = player.getEyePos().distanceTo(candidate.pos.toCenterPos());
+            if (eyeDistance <= reach && canSeeSandBlock(client, candidate.pos)) routeCost = 0.0;
             if (!Double.isFinite(routeCost)) {
                 markSandTargetFailed(client, candidate.pos, 80);
                 continue;
@@ -1469,6 +1521,90 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         List<BlockPos> path = findPath(client, currentPosition, standPosition);
         if (path.isEmpty()) return Double.POSITIVE_INFINITY;
         return path.size();
+    }
+
+
+    private List<Double> getMultiTargetPathCosts(MinecraftClient client,
+                                                  List<Vec3d> targetPositions,
+                                                  double stopRange) {
+        ClientPlayerEntity player = client.player;
+        List<Double> results = new ArrayList<>(targetPositions.size());
+        if (!config.smartPathfindingEnabled) {
+            for (Vec3d target : targetPositions) {
+                results.add(Math.hypot(target.x - player.getX(), target.z - player.getZ()));
+            }
+            return results;
+        }
+
+        BlockPos start = player.getBlockPos();
+        Map<BlockPos, List<Integer>> goalIndexes = new HashMap<>();
+        for (int i = 0; i < targetPositions.size(); i++) {
+            Vec3d target = targetPositions.get(i);
+            BlockPos stand = findStandPosition(client, target, stopRange);
+            if (stand == null) {
+                results.add(Double.POSITIVE_INFINITY);
+                continue;
+            }
+            if (stand.equals(start)) {
+                results.add(0.0);
+                continue;
+            }
+            results.add(Double.POSITIVE_INFINITY);
+            goalIndexes.computeIfAbsent(stand, ignored -> new ArrayList<>()).add(i);
+        }
+        if (goalIndexes.isEmpty()) return results;
+
+        PriorityQueue<PathNode> open = new PriorityQueue<>(Comparator.comparingDouble(node -> node.score));
+        Map<BlockPos, Double> costs = new HashMap<>();
+        Map<BlockPos, Boolean> walkableCache = new HashMap<>();
+        Set<BlockPos> closed = new HashSet<>();
+        Set<BlockPos> remainingGoals = new HashSet<>(goalIndexes.keySet());
+        open.add(new PathNode(start, 0.0, 0.0));
+        costs.put(start, 0.0);
+
+        int visited = 0;
+        int[][] directions = {
+                {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+        };
+        while (!open.isEmpty() && visited < config.pathfindingMaxNodes && !remainingGoals.isEmpty()) {
+            PathNode current = open.poll();
+            if (!closed.add(current.pos)) continue;
+            visited++;
+
+            List<Integer> reached = goalIndexes.get(current.pos);
+            if (reached != null) {
+                for (int index : reached) results.set(index, current.cost);
+                remainingGoals.remove(current.pos);
+                if (remainingGoals.isEmpty()) break;
+            }
+
+            for (int[] direction : directions) {
+                boolean diagonal = direction[0] != 0 && direction[1] != 0;
+                for (int dy = -1; dy <= 1; dy++) {
+                    BlockPos next = current.pos.add(direction[0], dy, direction[1]);
+                    if (diagonal) {
+                        BlockPos sideX = current.pos.add(direction[0], dy, 0);
+                        BlockPos sideZ = current.pos.add(0, dy, direction[1]);
+                        if (!isPathNodeCached(client, sideX, walkableCache)
+                                || !isPathNodeCached(client, sideZ, walkableCache)) continue;
+                    }
+                    if (Math.abs(next.getY() - start.getY()) > 4
+                            || Math.abs(next.getX() - start.getX()) > 32
+                            || Math.abs(next.getZ() - start.getZ()) > 32
+                            || closed.contains(next)
+                            || (!goalIndexes.containsKey(next)
+                                && !isPathNodeCached(client, next, walkableCache))) continue;
+
+                    double stepCost = (diagonal ? Math.sqrt(2.0) : 1.0) + Math.abs(dy) * 0.65;
+                    double newCost = current.cost + stepCost;
+                    if (newCost >= costs.getOrDefault(next, Double.MAX_VALUE)) continue;
+                    costs.put(next, newCost);
+                    open.add(new PathNode(next, newCost, newCost));
+                }
+            }
+        }
+        return results;
     }
 
     private BlockPos findSnowCover(MinecraftClient client, BlockPos sandPos) {
@@ -1499,7 +1635,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return count;
     }
 
+    private int getCachedSandColumnCount(World world, BlockPos base) {
+        BlockPos key = base.toImmutable();
+        Integer cached = sandColumnCountCache.get(key);
+        if (cached != null) return cached;
+        int count = countSandColumn(world, base);
+        if (sandColumnCountCache.size() > 4096) sandColumnCountCache.clear();
+        sandColumnCountCache.put(key, count);
+        return count;
+    }
+
     private void refreshSandNeighborhood(MinecraftClient client, BlockPos center, int radius) {
+        sandColumnCountCache.keySet().removeIf(pos ->
+                Math.abs(pos.getX() - center.getX()) <= radius
+                        && Math.abs(pos.getZ() - center.getZ()) <= radius);
         sandCache.removeIf(pos -> Math.abs(pos.getX() - center.getX()) <= radius
                 && Math.abs(pos.getZ() - center.getZ()) <= radius
                 && Math.abs(pos.getY() - center.getY()) <= 4
@@ -1522,25 +1671,54 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private void refreshSandCache(MinecraftClient client, BlockPos origin) {
-        sandCache.clear();
-        int radius = config.sandSearchRadius;
-        int minY = Math.max(origin.getY() - config.sandDepthBelow, client.world.getBottomY());
-        int maxY = Math.min(origin.getY() + config.sandDepthAbove, client.world.getTopYInclusive());
+        if (sandCacheScanActive && origin.equals(sandCacheScanOrigin)) return;
+        sandCacheScanActive = true;
+        sandCacheScanOrigin = origin.toImmutable();
+        sandCacheScanRadius = config.sandSearchRadius;
+        sandCacheScanMinY = Math.max(origin.getY() - config.sandDepthBelow, client.world.getBottomY());
+        sandCacheScanMaxY = Math.min(origin.getY() + config.sandDepthAbove, client.world.getTopYInclusive());
+        sandCacheScanCursor = 0;
+        sandCacheRebuild.clear();
+    }
+
+    private void tickSandCacheScan(MinecraftClient client) {
+        if (!sandCacheScanActive || client.world == null) return;
+        int width = sandCacheScanRadius * 2 + 1;
+        int columnCount = width * width;
+        int height = sandCacheScanMaxY - sandCacheScanMinY + 1;
+        int total = columnCount * height;
+        int processed = 0;
         BlockPos.Mutable mutable = new BlockPos.Mutable();
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                if (dx * dx + dz * dz > radius * radius) continue;
-                for (int y = minY; y <= maxY; y++) {
-                    mutable.set(origin.getX() + dx, y, origin.getZ() + dz);
-                    if (client.world.getBlockState(mutable).isOf(Blocks.SAND)) {
-                        sandCache.add(mutable.toImmutable());
-                    }
-                }
+
+        while (sandCacheScanCursor < total && processed < config.sandScanBlocksPerTick) {
+            int index = sandCacheScanCursor++;
+            processed++;
+            int yOffset = index / columnCount;
+            int columnIndex = index % columnCount;
+            int dx = columnIndex / width - sandCacheScanRadius;
+            int dz = columnIndex % width - sandCacheScanRadius;
+            if (dx * dx + dz * dz > sandCacheScanRadius * sandCacheScanRadius) continue;
+
+            mutable.set(sandCacheScanOrigin.getX() + dx,
+                    sandCacheScanMinY + yOffset,
+                    sandCacheScanOrigin.getZ() + dz);
+            if (client.world.getBlockState(mutable).isOf(Blocks.SAND)) {
+                sandCacheRebuild.add(mutable.toImmutable());
             }
         }
-        sandCacheCenter = origin.toImmutable();
-        sandCacheAge = config.sandCacheRefreshTicks;
-        sandCacheBuilt = true;
+
+        if (sandCacheScanCursor >= total) {
+            sandCache.clear();
+            sandCache.addAll(sandCacheRebuild);
+            sandCacheRebuild.clear();
+            sandCacheCenter = sandCacheScanOrigin;
+            sandCacheAge = config.sandCacheRefreshTicks;
+            sandCacheBuilt = true;
+            sandCacheScanActive = false;
+            sandColumnCountCache.clear();
+            recordRegionScan(client, sandCacheScanOrigin, sandCache.size());
+            scanTicks = 0;
+        }
     }
 
     private void handleStuckRecovery(MinecraftClient client, String targetName) {
@@ -1850,6 +2028,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         int safestSlot = -1;
         int safestRemainingDurability = -1;
         int bestScore = -1;
+        int plannedReserve = Math.max(config.shovelDurabilityThreshold,
+                config.shovelDurabilityReserve + getAdaptivePickupBatchSize(player));
 
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = player.getInventory().getStack(slot);
@@ -1858,10 +2038,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             int remaining = stack.isDamageable()
                     ? stack.getMaxDamage() - stack.getDamage()
                     : Integer.MAX_VALUE;
-            if (remaining <= config.shovelDurabilityThreshold) continue;
+            if (remaining <= plannedReserve) continue;
             double durabilityRatio = stack.isDamageable()
                     ? (double) remaining / stack.getMaxDamage() : 1.0;
-            int score = tier * 10_000 + (int) Math.round(durabilityRatio * 999);
+            int score = tier * 10_000 + (int) Math.round(durabilityRatio * 999)
+                    + Math.min(remaining, 2_000);
             if (score > bestScore) {
                 safestSlot = slot;
                 safestRemainingDurability = remaining;
@@ -2156,7 +2337,27 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         double approachPenalty = region.approachSamples > 0
                 ? Math.min(2.0, Math.max(0.0, region.averageApproachMillis / 1_000.0 - 1.0) * 0.18)
                 : 0.0;
-        return Math.max(-1.0, Math.min(6.5, (outcome + approachPenalty) * freshness));
+        double emptyScanPenalty = Math.min(2.0, region.emptyScans * 0.30);
+        double yieldBonus = Math.min(2.0, Math.log1p(Math.max(0.0, region.averageSandYield)) * 0.45);
+        return Math.max(-2.5, Math.min(7.5,
+                (outcome + approachPenalty + emptyScanPenalty - yieldBonus) * freshness));
+    }
+
+    private void recordRegionScan(MinecraftClient client, BlockPos center, int sandCount) {
+        String key = learningRegionKey(client, center);
+        RegionLearning region = learnedRegions.computeIfAbsent(key, ignored -> new RegionLearning());
+        int samples = Math.min(1_000, region.scanSamples + 1);
+        region.averageSandYield += (sandCount - region.averageSandYield) / samples;
+        region.scanSamples = samples;
+        if (sandCount == 0) {
+            region.emptyScans = Math.min(1_000, region.emptyScans + 1);
+        } else {
+            region.emptyScans = Math.max(0, region.emptyScans - 1);
+        }
+        region.updatedAt = System.currentTimeMillis();
+        learningChanges++;
+        pruneLearningRegions();
+        if (learningChanges >= 12) saveLearning();
     }
 
     private void recordRegionOutcome(MinecraftClient client, BlockPos pos, boolean success) {
@@ -2418,6 +2619,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         int failures;
         int approachSamples;
         double averageApproachMillis;
+        int scanSamples;
+        int emptyScans;
+        double averageSandYield;
         long updatedAt;
     }
 
@@ -2427,6 +2631,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         private SandCandidate(BlockPos pos, double baseScore) {
             this.pos = pos;
+            this.baseScore = baseScore;
+        }
+    }
+
+    private static final class ItemCandidate {
+        private final ItemEntity item;
+        private final double baseScore;
+
+        private ItemCandidate(ItemEntity item, double baseScore) {
+            this.item = item;
             this.baseScore = baseScore;
         }
     }

@@ -21,6 +21,9 @@ public class PshConfig {
     public int sandClusterRadius = 4;
     public int pathCacheTicks = 12;
     public double sandClusterBonus = 0.45;
+    public int sandScanBlocksPerTick = 1200;
+    public int itemCandidateLimit = 5;
+    public int shovelDurabilityReserve = 24;
     public boolean smartInventoryEnabled = true;
     public boolean antiStuckEnabled = true;
     public boolean autoToolManagement = true;
@@ -103,6 +106,9 @@ public class PshConfig {
         sandClusterRadius = clamp(sandClusterRadius, 1, 10);
         pathCacheTicks = clamp(pathCacheTicks, 4, 40);
         sandClusterBonus = clamp(sandClusterBonus, 0.0, 2.0);
+        sandScanBlocksPerTick = clamp(sandScanBlocksPerTick, 100, 5000);
+        itemCandidateLimit = clamp(itemCandidateLimit, 1, 10);
+        shovelDurabilityReserve = clamp(shovelDurabilityReserve, 0, 250);
         rtpButtonX = clamp(rtpButtonX, 0, 1920);
         rtpButtonY = clamp(rtpButtonY, 0, 1080);
         rtpMenuTimeoutTicks = clamp(rtpMenuTimeoutTicks, 20, 1200);

@@ -1512,15 +1512,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             int columnCount = Math.min(8, getCachedSandColumnCount(client.world, candidate));
             double columnBonus = Math.max(0, columnCount - 1) * 0.35;
 
-            // Prefer continuing a nearby local cluster, but do not force it when
-            // the candidate has a substantially better route or resource yield.
+            // Continue within the recently productive patch. The bonus fades with
+            // horizontal distance and slightly favors the same vertical column,
+            // without overriding a clearly better route or yield elsewhere.
             double continuityBonus = 0.0;
             if (lastMinedSandPos != null) {
                 int dx = candidate.getX() - lastMinedSandPos.getX();
                 int dy = Math.abs(candidate.getY() - lastMinedSandPos.getY());
                 int dz = candidate.getZ() - lastMinedSandPos.getZ();
-                if (dx * dx + dz * dz <= config.sandClusterRadius * config.sandClusterRadius && dy <= 4) {
-                    continuityBonus = 0.75;
+                double horizontalDistance = Math.sqrt(dx * dx + dz * dz);
+                if (horizontalDistance <= config.sandClusterRadius && dy <= 4) {
+                    double locality = 1.0 - horizontalDistance / (config.sandClusterRadius + 1.0);
+                    continuityBonus = 0.4 + locality * 0.9;
+                    if (dx == 0 && dz == 0) continuityBonus += 0.35;
+                    if (horizontalDistance <= 1.5 && dy <= 1) continuityBonus += 0.25;
                 }
             }
 
@@ -1544,18 +1549,35 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         for (int i = 0; i < clusterChecks; i++) {
             SandCandidate candidate = candidates.get(i);
             int neighbors = 0;
-            for (BlockPos other : sandCache) {
-                if (other.equals(candidate.pos)) continue;
-                int dx = other.getX() - candidate.pos.getX();
-                int dy = Math.abs(other.getY() - candidate.pos.getY());
-                int dz = other.getZ() - candidate.pos.getZ();
-                if (dx * dx + dz * dz <= clusterRadiusSquared && dy <= 4) {
-                    neighbors++;
-                    if (neighbors >= 5) break;
+            int closeNeighbors = 0;
+            BlockPos.Mutable neighborPos = new BlockPos.Mutable();
+
+            // Count nearby cached blocks by bounded coordinate lookups. This keeps
+            // cluster scoring proportional to the configured neighborhood rather
+            // than scanning the full sand cache for every shortlist entry.
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dx = -config.sandClusterRadius; dx <= config.sandClusterRadius; dx++) {
+                    for (int dz = -config.sandClusterRadius; dz <= config.sandClusterRadius; dz++) {
+                        if (dx == 0 && dy == 0 && dz == 0) continue;
+                        if (dx * dx + dz * dz > clusterRadiusSquared) continue;
+
+                        neighborPos.set(candidate.pos.getX() + dx,
+                                candidate.pos.getY() + dy,
+                                candidate.pos.getZ() + dz);
+                        if (!sandCache.contains(neighborPos)) continue;
+
+                        neighbors++;
+                        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && Math.abs(dz) <= 1) {
+                            closeNeighbors++;
+                        }
+                    }
                 }
             }
 
-            double clusterBonus = Math.min(5, neighbors) * config.sandClusterBonus;
+            // Immediate neighbors receive an extra bonus: a compact patch is more
+            // useful than the same number of scattered blocks across the radius.
+            double clusterBonus = Math.min(5, neighbors) * config.sandClusterBonus
+                    + Math.min(5, closeNeighbors) * 0.20;
             boolean visible = player.getEyePos().distanceTo(candidate.pos.toCenterPos()) <= reach
                     && canSeeSandBlock(client, candidate.pos);
             double visibilityBonus = visible ? 1.5 : 0.0;

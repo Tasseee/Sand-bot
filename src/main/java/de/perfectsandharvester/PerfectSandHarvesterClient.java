@@ -1288,17 +1288,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             lastSandDistance = Double.MAX_VALUE;
             stuckRecoveryCount = 0;
             clearPath();
-            // The block is confirmed. Start looking for the next nearby target
-            // almost immediately rather than waiting the full scan interval.
-            scanTicks = Math.min(scanTicks, NEXT_TARGET_SCAN_DELAY_TICKS);
-            return;
+            // Search for the next target in this tick so a held mining
+            // interaction can continue directly onto an adjacent sand block.
+            scanTicks = 0;
         }
 
         if (targetSand != null && !client.world.getBlockState(targetSand).isOf(Blocks.SAND)) {
             pendingBreakTarget = targetSand.toImmutable();
             pendingBreakInitialColumnCount = Math.max(1, miningTargetInitialColumnCount);
             pendingBreakStableTicks = 0;
-            stopMining(client);
+            // The target has already disappeared. Clear only the local tracker;
+            // do not cancel block breaking during the confirmation gap.
+            miningTarget = null;
+            miningTargetInitialColumnCount = 0;
             stopMovement(client);
             return;
         }
@@ -1409,15 +1411,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         && client.world.getBlockState(blockToMine).isOf(Blocks.SNOW);
 
                 if (!hitSandTarget && !hitSnowCover) {
-                    stopMining(client);
-
                     if (client.world.getBlockState(blockToMine).isOf(Blocks.SAND)) {
+                        // Switch directly to this verified sand block without
+                        // cancelling the currently held mining interaction.
                         targetSand = blockToMine.toImmutable();
                         targetSelectedAtMillis = System.currentTimeMillis();
                         targetApproachAtMillis = 0L;
                         if (!sandCache.contains(targetSand)) sandCache.add(targetSand);
                         sandAimFailureTicks = 0;
                     } else {
+                        stopMining(client);
                         sandAimFailureTicks++;
                         if (sandAimFailureTicks >= MAX_SAND_AIM_FAILURES) {
                             skipUnhittableSandTarget(client);
@@ -1432,11 +1435,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
                 sandAimFailureTicks = 0;
                 if (!blockToMine.equals(miningTarget)) {
-                    stopMining(client);
+                    // Begin the newly validated target directly. Calling
+                    // stopMining() here would cancel the held interaction and
+                    // create a release between consecutive sand blocks.
                     miningTargetInitialColumnCount = hitSandTarget
                             ? countSandColumn(client.world, targetSand) : 0;
                     if (!client.interactionManager.attackBlock(blockToMine, blockHit.getSide())) {
                         miningTargetInitialColumnCount = 0;
+                        stopMining(client);
                         return;
                     }
                     miningTarget = blockToMine.toImmutable();

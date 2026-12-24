@@ -25,6 +25,9 @@ public class PshConfig {
     public int itemCandidateLimit = 5;
     public int shovelDurabilityReserve = 24;
     public boolean smartInventoryEnabled = true;
+    public int inventoryFullThresholdPercent = 100;
+    public boolean pauseOnMissingShovel = true;
+    public boolean showInventoryHud = true;
     // Break only foliage blocks that directly obscure the selected sand target.
     public boolean clearFoliageEnabled = true;
     // Local adaptive decision model; does not automate or alter input timing.
@@ -113,6 +116,7 @@ public class PshConfig {
         sandScanBlocksPerTick = clamp(sandScanBlocksPerTick, 100, 5000);
         itemCandidateLimit = clamp(itemCandidateLimit, 1, 10);
         shovelDurabilityReserve = clamp(shovelDurabilityReserve, 0, 250);
+        inventoryFullThresholdPercent = clamp(inventoryFullThresholdPercent, 50, 100);
         rtpButtonX = clamp(rtpButtonX, 0, 1920);
         rtpButtonY = clamp(rtpButtonY, 0, 1080);
         rtpMenuTimeoutTicks = clamp(rtpMenuTimeoutTicks, 20, 1200);
@@ -136,6 +140,16 @@ public class PshConfig {
         orderMaxPages = clamp(orderMaxPages, 1, 30);
         orderClickDelayTicks = clamp(orderClickDelayTicks, 1, 100);
         if (orderCommand == null || orderCommand.isBlank()) orderCommand = "order sand";
+    }
+
+    /** Copies the public plain-data settings from a loaded profile. */
+    public void copyFrom(PshConfig other) {
+        if (other == null) return;
+        for (java.lang.reflect.Field field : PshConfig.class.getFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            try { field.set(this, field.get(other)); } catch (IllegalAccessException ignored) { }
+        }
+        sanitize();
     }
 
     private static int clamp(int value, int min, int max) {

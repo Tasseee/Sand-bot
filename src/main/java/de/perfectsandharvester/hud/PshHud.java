@@ -9,7 +9,7 @@ import net.minecraft.item.Items;
 
 /** Compact animated sand-gold live statistics HUD. */
 public final class PshHud {
-    private static final int X = 8, Y = 8, WIDTH = 150, HEIGHT = 130, PAD = 6;
+    private static final int X = 8, Y = 8, WIDTH = 150, HEIGHT = 150, PAD = 6;
     private static final int INNER = WIDTH - PAD * 2, GAP = 3;
     private static final int TILE = (INNER - GAP * 2) / 3;
     private static final long TRANSITION_NANOS = 300_000_000L;
@@ -24,7 +24,8 @@ public final class PshHud {
 
     public void render(DrawContext ctx, MinecraftClient client, HudStatus current,
                        long totalSand, long sessionSand, long sessionItems, long sessionRtp,
-                       long elapsedSeconds, int hudX, int hudY, int scalePercent) {
+                       long elapsedSeconds, int hudX, int hudY, int scalePercent,
+                       boolean showInventoryDetails) {
         long now = System.nanoTime();
         updateValues(totalSand, sessionSand, sessionItems, sessionRtp, elapsedSeconds);
         int accent = updateStatus(current, now);
@@ -41,13 +42,14 @@ public final class PshHud {
         drawStatus(ctx, font, accent, transition, pulseTime);
         drawHero(ctx, font, pulseTime);
         drawTiles(ctx, font);
+        if (showInventoryDetails) drawDetails(ctx, font, client);
         drawFooter(ctx, font, accent);
         ctx.getMatrices().popMatrix();
     }
 
     private void updateValues(long total, long sand, long items, long rtp, long elapsed) {
         long seconds = Math.max(0, elapsed);
-        long rate = Math.round(sand * 3600.0 / Math.max(1, seconds));
+        long rate = seconds <= 0 ? 0 : Math.round(sand * 60.0 / seconds);
         if (total != shownTotal) totalText = compact(shownTotal = total);
         if (items != shownItems) itemsText = compact(shownItems = items);
         if (rtp != shownRtp) rtpText = compact(shownRtp = rtp);
@@ -85,7 +87,8 @@ public final class PshHud {
             int tx = X + PAD + i * (TILE + GAP);
             c.fill(tx, Y + 88, tx + TILE, Y + 112, 0x1AFFFFFF);
         }
-        c.fill(X + PAD + 2, Y + 115, X + WIDTH - PAD - 2, Y + 116, 0x28FFFFFF);
+        c.fill(X + PAD, Y + 115, X + WIDTH - PAD, Y + 132, 0x221F2936);
+        c.fill(X + PAD + 2, Y + 133, X + WIDTH - PAD - 2, Y + 134, 0x28FFFFFF);
     }
 
     private void drawHeader(DrawContext c, TextRenderer f) {
@@ -121,7 +124,7 @@ public final class PshHud {
                 c.fill(gx, gy, gx + 1, gy + 2, fade(GOLD, (float)Math.sin(p * Math.PI)));
             }
         }
-        c.drawText(f, "Sand pro Stunde", x + 7, y + 5, MUTED, false);
+        c.drawText(f, "Sand pro Minute", x + 7, y + 5, MUTED, false);
         c.getMatrices().pushMatrix();
         c.getMatrices().translate(x + 7, y + 16);
         c.getMatrices().scale(2f, 2f);
@@ -145,8 +148,20 @@ public final class PshHud {
         c.drawText(f, value, x + (TILE - f.getWidth(value)) / 2, y + 14, TEXT, true);
     }
 
+    private void drawDetails(DrawContext c, TextRenderer f, MinecraftClient client) {
+        if (client.player == null) return;
+        int occupied = 0;
+        for (int slot = 0; slot < 36; slot++) if (!client.player.getInventory().getStack(slot).isEmpty()) occupied++;
+        ItemStack held = client.player.getMainHandStack();
+        String durability = held.isDamageable()
+                ? Math.max(0, Math.round(100.0f * (held.getMaxDamage() - held.getDamage()) / held.getMaxDamage())) + "%"
+                : "--";
+        c.drawText(f, "Inv " + occupied + "/36   Schaufel " + durability,
+                X + PAD + 3, Y + 119, MUTED, false);
+    }
+
     private void drawFooter(DrawContext c, TextRenderer f, int accent) {
-        int x = X + PAD, y = Y + 118;
+        int x = X + PAD, y = Y + 136;
         c.drawText(f, "◷", x + 3, y, accent, false);
         c.drawText(f, "Laufzeit", x + 13, y, MUTED, false);
         c.drawText(f, timeText, x + INNER - 3 - f.getWidth(timeText), y, TEXT, false);

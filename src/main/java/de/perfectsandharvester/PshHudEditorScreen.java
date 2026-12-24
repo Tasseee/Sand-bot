@@ -72,7 +72,8 @@ public final class PshHudEditorScreen extends Screen {
                 width / 2, 42, 0xFFD4D7DE);
         if (client != null) {
             hud.render(context, client, status, totalSand, sessionSand, sessionItems, sessionRtp,
-                    elapsedSeconds, config.hudX, config.hudY, config.hudScalePercent);
+                    elapsedSeconds, config.hudX, config.hudY, config.hudScalePercent,
+                    config.showInventoryHud);
         }
     }
 

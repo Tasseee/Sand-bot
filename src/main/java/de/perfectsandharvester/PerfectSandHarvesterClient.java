@@ -87,6 +87,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final int MAX_LEARNED_REGIONS = 256;
 
     private static KeyBinding toggleKey;
+    private static KeyBinding pauseKey;
     private static KeyBinding settingsKey;
     private static KeyBinding dashboardKey;
     private static KeyBinding hudEditorKey;
@@ -94,6 +95,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private final PshHud pshHud = new PshHud();
     private long sessionElapsedMillis;
     private long lastSessionTickMillis;
+    private boolean manuallyPaused;
+    private long lastMissingShovelNoticeMillis;
 
     private enum State {
         IDLE, ACTIVE, RTP_DELAY, RTP_WAIT_MENU, RTP_CLICK_MENU, RTP_WAIT_CLOSE,
@@ -218,6 +221,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 GLFW.GLFW_KEY_RIGHT_SHIFT,
                 category
         ));
+        pauseKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.perfectsandharvester.pause",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_P,
+                category
+        ));
         settingsKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.perfectsandharvester.settings",
                 InputUtil.Type.KEYSYM,
@@ -247,6 +256,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private void onClientTick(MinecraftClient client) {
         while (toggleKey.wasPressed()) toggleMod(client);
+        while (pauseKey.wasPressed()) togglePause(client);
 
         if (!(client.currentScreen instanceof ChatScreen)) {
             while (settingsKey.wasPressed()) {
@@ -255,8 +265,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             while (dashboardKey.wasPressed()) {
                 client.setScreen(new PshStatsScreen(client.currentScreen,
                         statSand, statRtp, statItems, sessionSand, sessionRtp, sessionItems,
-                        sessionElapsedMillis / 1000L, averageScanNanos(), scanCount, config.achievementTier,
-                        config.performanceMonitorEnabled));
+                        sessionElapsedMillis / 1000L, averageScanNanos(), scanCount,
+                        metrics.averageBreakIntervalMillis(), metrics.historySnapshot(),
+                        config.achievementTier, config.performanceMonitorEnabled));
             }
             while (hudEditorKey.wasPressed()) {
                 client.setScreen(new PshHudEditorScreen(client.currentScreen, config, this::saveConfig,
@@ -274,6 +285,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (client.player == null || client.world == null) {
+            manuallyPaused = false;
             stopMovement(client);
             stopMining(client);
             if (config.autoPauseOnDisconnect && state != State.IDLE) {
@@ -339,8 +351,21 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
     }
 
+    private void togglePause(MinecraftClient client) {
+        if (state == State.ACTIVE) {
+            stopMovement(client); stopMining(client); releaseAllKeys(client);
+            state = State.IDLE; manuallyPaused = true; saveStats(); saveLearning();
+            sendMessage(client, "§ePerfect Sand Harvester pausiert – P zum Fortsetzen");
+        } else if (state == State.IDLE && manuallyPaused && client.player != null && client.world != null) {
+            manuallyPaused = false; state = State.ACTIVE; pauseTicks = 2;
+            lastSessionTickMillis = System.currentTimeMillis();
+            sendMessage(client, "§aPerfect Sand Harvester fortgesetzt");
+        }
+    }
+
     private void toggleMod(MinecraftClient client) {
         if (state == State.IDLE) {
+            manuallyPaused = false;
             resetTracking();
             metrics.reset();
             state = State.ACTIVE;
@@ -350,6 +375,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             playSound(client, 1.25f);
             sendMessage(client, "§aPerfect Sand Harvester: AN");
         } else {
+            manuallyPaused = false;
             state = State.IDLE;
             resetTracking();
             releaseAllKeys(client);
@@ -671,14 +697,16 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private boolean isInventoryFull(ClientPlayerEntity player) {
+        int occupied = 0;
         for (int i = 0; i < 36; i++) {
             ItemStack stack = player.getInventory().getStack(i);
-            if (stack.isEmpty()) return false;
-            if (config.smartInventoryEnabled
-                    && stack.isOf(Items.SAND)
+            if (stack.isEmpty()) continue;
+            occupied++;
+            if (config.smartInventoryEnabled && stack.isOf(Items.SAND)
                     && stack.getCount() < stack.getMaxCount()) return false;
         }
-        return true;
+        int requiredSlots = (int)Math.ceil(36.0 * config.inventoryFullThresholdPercent / 100.0);
+        return occupied >= requiredSlots;
     }
 
     private void triggerRtp(MinecraftClient client, String reason) {
@@ -1316,10 +1344,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (distance <= effectiveMiningRange) {
             stopMovement(client);
             if (!selectBestShovel(player)) {
-                stopMining(client);
-                sendMessage(client, "§cKeine Schaufel in der Hotbar – Mod pausiert");
-                state = State.IDLE;
-                releaseAllKeys(client);
+                handleMissingShovel(client, "Keine Schaufel in der Hotbar");
                 return;
             }
 
@@ -1382,11 +1407,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         ? selectBestFoliageTool(player) : selectBestShovel(player);
                 if (!hasMiningTool) {
                     if (miningTarget != null) stopMining(client);
-                    sendMessage(client, hitClearableFoliage
-                            ? "§eBlätter/Ranken blockieren das Sandziel – keine geeignete Schaufel oder Schere"
-                            : "§cKeine Schaufel in der Hotbar – Mod pausiert");
-                    state = State.IDLE;
-                    releaseAllKeys(client);
+                    handleMissingShovel(client, hitClearableFoliage
+                            ? "Keine passende Schaufel/Schere für das Hindernis"
+                            : "Keine Schaufel in der Hotbar");
                     return;
                 }
                 if (!blockToMine.equals(miningTarget)) {
@@ -2399,6 +2422,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return cache.computeIfAbsent(immutable, pos -> isPathNode(client, pos));
     }
 
+    private void handleMissingShovel(MinecraftClient client, String reason) {
+        stopMining(client);
+        long now = System.currentTimeMillis();
+        if (now - lastMissingShovelNoticeMillis >= 8_000L) {
+            sendMessage(client, "§c" + reason + (config.pauseOnMissingShovel ? " – Mod pausiert" : " – warte auf Werkzeug"));
+            lastMissingShovelNoticeMillis = now;
+        }
+        if (config.pauseOnMissingShovel) {
+            state = State.IDLE; manuallyPaused = false; releaseAllKeys(client); saveStats();
+        } else {
+            targetSand = null; clearPath(); sandCacheBuilt = false; pauseTicks = Math.max(pauseTicks, 40);
+        }
+    }
+
     private boolean selectBestShovel(ClientPlayerEntity player) {
         int selectedSlot = player.getInventory().getSelectedSlot();
         activeToolBrainFeatures = null;
@@ -2932,7 +2969,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (config.statsHudEnabled) {
             pshHud.render(context, client, currentHudStatus(), statSand, sessionSand,
                     sessionItems, sessionRtp, sessionElapsedMillis / 1000L,
-                    config.hudX, config.hudY, config.hudScalePercent);
+                    config.hudX, config.hudY, config.hudScalePercent, config.showInventoryHud);
         }
         renderNotification(context, client);
     }
@@ -2948,7 +2985,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         long remaining = notificationUntilMillis - System.currentTimeMillis();
         if (remaining <= 0) return;
         int x = config.hudX;
-        int y = config.hudY + Math.round(136 * config.hudScalePercent / 100.0f);
+        int y = config.hudY + Math.round(156 * config.hudScalePercent / 100.0f);
         String message = notificationText;
         int maxWidth = Math.max(120, Math.min(300, client.getWindow().getScaledWidth() - x - 8));
         while (client.textRenderer.getWidth(message) > maxWidth - 18 && message.length() > 8) {

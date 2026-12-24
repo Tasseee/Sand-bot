@@ -1,4 +1,4 @@
-# Perfect Sand Harvester 6.8.0
+# Perfect Sand Harvester 6.9.0
 
 Fabric client mod for Minecraft **1.21.11**.
 
@@ -78,3 +78,12 @@ Automated gameplay may be restricted by a multiplayer server's rules or anti-che
 ## Measuring performance
 
 With the performance monitor enabled, `latest.log` gets one `[PSH metrics]` line per minute of active farming: blocks per minute, average break interval, approach time, movement stops, failed targets, scan times and mod tick time. Compare versions in the same area with the same shovel and reset the area between runs.
+
+
+## Profiles, inventory and HUD
+
+- Four built-in profiles: balanced, scan-focused, careful and HugoSMP order.
+- Three local profile slots save and restore the full configuration under `config/perfectsandharvester-profiles/`.
+- Inventory fullness is configurable from 50% to 100%; the Order command, page count, slot fallbacks and click delay are editable in settings.
+- Press `P` to pause and resume without resetting the current session. Right Shift remains Start/Stop.
+- The HUD can show occupied inventory slots and the held tool's remaining durability. The dashboard includes average break interval and a rolling 12-minute sand-rate chart.

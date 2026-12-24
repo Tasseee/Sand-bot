@@ -1436,9 +1436,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                     return;
                 }
                 if (!blockToMine.equals(miningTarget)) {
-                    // Begin the newly validated target directly. Calling
-                    // stopMining() here would cancel the held interaction and
-                    // create a release between consecutive sand blocks.
+                    // Finish the previous target's interaction before starting
+                    // another block. This prevents a stale break action from being
+                    // sent for a position the server has already changed to air.
+                    if (miningTarget != null) stopMining(client);
                     miningTargetInitialColumnCount = hitSandTarget
                             ? sandColumnHeight(client.world, targetSand) : 0;
                     if (!client.interactionManager.attackBlock(blockToMine, blockHit.getSide())) {
@@ -1527,10 +1528,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             lastMinedSandPos = broken;
         }
 
-        // Do not cancel the interaction manager here: it may already be carrying
-        // the break animation into the next visible sand target.
-        miningTarget = null;
-        miningTargetInitialColumnCount = 0;
+        // The target has disappeared locally. End any remaining interaction now
+        // rather than carrying a finished block position into the next target.
+        stopMining(client);
         targetSand = null;
         targetSelectedAtMillis = 0L;
         targetApproachAtMillis = 0L;

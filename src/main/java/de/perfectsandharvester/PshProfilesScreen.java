@@ -19,13 +19,13 @@ public final class PshProfilesScreen extends Screen {
         int half=(w-8)/2;
         for(int slot=1;slot<=3;slot++){
             final int selected=slot;int y=top+119+(slot-1)*28;
-            addDrawableChild(ButtonWidget.builder(Text.translatable("screen.perfectsandharvester.profile_load",slot),b->{
+            addDrawableChild(ButtonWidget.builder(Text.translatable("screen.perfectsandharvester.profile_load",selected),b->{
                 if(PshProfiles.loadSlot(config,selected)){saveCallback.run();if(client!=null)client.setScreen(parent);}
-                else if(client!=null&&client.player!=null)client.player.sendMessage(Text.translatable("screen.perfectsandharvester.profile_missing",slot),false);
+                else if(client!=null&&client.player!=null)client.player.sendMessage(Text.translatable("screen.perfectsandharvester.profile_missing",selected),false);
             }).dimensions(left,y,half,22).build());
-            addDrawableChild(ButtonWidget.builder(Text.translatable("screen.perfectsandharvester.profile_save",slot),b->{
+            addDrawableChild(ButtonWidget.builder(Text.translatable("screen.perfectsandharvester.profile_save",selected),b->{
                 boolean ok=PshProfiles.saveSlot(config,selected);if(ok)saveCallback.run();
-                if(client!=null&&client.player!=null)client.player.sendMessage(Text.translatable(ok?"screen.perfectsandharvester.profile_saved":"screen.perfectsandharvester.profile_error",slot),false);
+                if(client!=null&&client.player!=null)client.player.sendMessage(Text.translatable(ok?"screen.perfectsandharvester.profile_saved":"screen.perfectsandharvester.profile_error",selected),false);
             }).dimensions(left+half+8,y,half,22).build());
         }
         addDrawableChild(ButtonWidget.builder(Text.translatable("screen.perfectsandharvester.done"),b->close())

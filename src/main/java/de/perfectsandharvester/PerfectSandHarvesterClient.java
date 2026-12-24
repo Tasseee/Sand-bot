@@ -379,6 +379,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         sandCacheCenter = null;
         sandCacheAge = 0;
         sandCacheBuilt = false;
+        // A paused or restarted run must not train on a stale target selection.
+        activeSandBrainTarget = null;
+        activeSandBrainFeatures = null;
+        nextItemBrainFeatures = null;
+        activeItemBrainFeatures = null;
+        activeToolBrainFeatures = null;
     }
 
     private void handleActive(MinecraftClient client) {
@@ -967,6 +973,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             } else {
                 int gained = reconcilePickupInventory(player);
                 if (gained > 0) {
+                    // Partial pickup is useful progress, but not a fully completed target.
+                    if (pendingItemCount > 0) recordItemBrainOutcome(false);
                     clearItemTarget();
                     return false;
                 }
@@ -1116,6 +1124,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private ItemEntity findNearestItem(MinecraftClient client, double radius) {
+        nextItemBrainFeatures = null;
         ClientPlayerEntity player = client.player;
         Box box = player.getBoundingBox().expand(radius);
         List<ItemEntity> items = client.world.getEntitiesByClass(

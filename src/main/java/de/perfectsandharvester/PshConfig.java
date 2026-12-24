@@ -25,6 +25,8 @@ public class PshConfig {
     public int itemCandidateLimit = 5;
     public int shovelDurabilityReserve = 24;
     public boolean smartInventoryEnabled = true;
+    // Local adaptive decision model; does not automate or alter input timing.
+    public boolean sandBrainEnabled = true;
     public boolean antiStuckEnabled = true;
     public boolean autoToolManagement = true;
     public boolean autoRtpEnabled = true;

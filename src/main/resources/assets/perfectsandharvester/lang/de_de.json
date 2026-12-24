@@ -47,5 +47,6 @@
   "screen.perfectsandharvester.path_cache": "Wegpunkt-Cache (Ticks)",
   "screen.perfectsandharvester.scan_budget": "Scan-Blöcke pro Tick",
   "screen.perfectsandharvester.item_candidates": "Item-Routenkandidaten",
-  "screen.perfectsandharvester.shovel_reserve": "Schaufel-Durabilitätsreserve"
+  "screen.perfectsandharvester.shovel_reserve": "Schaufel-Durabilitätsreserve",
+  "screen.perfectsandharvester.sand_brain": "SandBrain-Lern-KI"
 }

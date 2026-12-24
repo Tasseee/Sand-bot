@@ -47,5 +47,6 @@
   "screen.perfectsandharvester.path_cache": "Waypoint cache (ticks)",
   "screen.perfectsandharvester.scan_budget": "Scan blocks per tick",
   "screen.perfectsandharvester.item_candidates": "Item route candidates",
-  "screen.perfectsandharvester.shovel_reserve": "Shovel durability reserve"
+  "screen.perfectsandharvester.shovel_reserve": "Shovel durability reserve",
+  "screen.perfectsandharvester.sand_brain": "SandBrain adaptive learner"
 }

@@ -125,6 +125,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private long targetApproachAtMillis;
     private final Map<BlockPos, Integer> blockedSandTargets = new HashMap<>();
     private final Map<String, RegionLearning> learnedRegions = new HashMap<>();
+    // SandBrain is a small local learner for choosing productive, reachable sand targets.
+    private final SandBrain sandBrain = new SandBrain();
+    private BlockPos activeSandBrainTarget;
+    private SandBrain.Features activeSandBrainFeatures;
     private int learningChanges;
     private long lastLearningSaveMillis;
     private List<BlockPos> currentPath = List.of();
@@ -1447,7 +1451,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
             double score = distance + turnPenalty + verticalPenalty + learnedPenalty
                     - columnBonus - continuityBonus;
-            candidates.add(new SandCandidate(candidate, score));
+            double proximityUtility = 1.0 - Math.max(0.0, Math.min(1.0, distance / Math.max(1.0, radius)));
+            double yieldUtility = (columnCount - 1) / 7.0;
+            double reliabilityUtility = 1.0
+                    - Math.max(0.0, Math.min(1.0, (learnedPenalty + 2.5) / 10.0));
+            candidates.add(new SandCandidate(candidate, score,
+                    proximityUtility, yieldUtility, reliabilityUtility));
         }
 
         candidates.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
@@ -1472,40 +1481,69 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             }
 
             double clusterBonus = Math.min(5, neighbors) * config.sandClusterBonus;
-            double visibilityBonus = player.getEyePos().distanceTo(candidate.pos.toCenterPos()) <= reach
-                    && canSeeSandBlock(client, candidate.pos) ? 1.5 : 0.0;
+            boolean visible = player.getEyePos().distanceTo(candidate.pos.toCenterPos()) <= reach
+                    && canSeeSandBlock(client, candidate.pos);
+            double visibilityBonus = visible ? 1.5 : 0.0;
             clusterRanked.add(new SandCandidate(candidate.pos,
-                    candidate.baseScore - clusterBonus - visibilityBonus));
+                    candidate.baseScore - clusterBonus - visibilityBonus,
+                    candidate.proximityUtility, candidate.yieldUtility,
+                    candidate.reliabilityUtility, Math.min(5, neighbors) / 5.0,
+                    visible ? 1.0 : 0.0));
         }
 
         clusterRanked.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
 
         BlockPos chosen = null;
         double chosenRouteScore = Double.MAX_VALUE;
+        double chosenBrainScore = -Double.MAX_VALUE;
+        SandBrain.Features chosenFeatures = null;
         int checked = Math.min(config.routeCandidateLimit, clusterRanked.size());
         List<Vec3d> routeTargets = new ArrayList<>(checked);
         for (int i = 0; i < checked; i++) {
             routeTargets.add(clusterRanked.get(i).pos.toCenterPos());
         }
 
-        // One bounded multi-goal Dijkstra traversal replaces up to N separate
-        // A* traversals from the same player position.
+        // One bounded multi-goal traversal provides route costs for every shortlist candidate.
         List<Double> routeCosts = getMultiTargetPathCosts(client, routeTargets, config.miningRange);
         for (int i = 0; i < checked; i++) {
             SandCandidate candidate = clusterRanked.get(i);
             double routeCost = routeCosts.get(i);
             double eyeDistance = player.getEyePos().distanceTo(candidate.pos.toCenterPos());
-            if (eyeDistance <= reach && canSeeSandBlock(client, candidate.pos)) routeCost = 0.0;
+            boolean directlyReachable = eyeDistance <= reach && canSeeSandBlock(client, candidate.pos);
+            if (directlyReachable) routeCost = 0.0;
             if (!Double.isFinite(routeCost)) {
                 markSandTargetFailed(client, candidate.pos, 80);
                 continue;
             }
+
             double routeScore = candidate.baseScore + routeCost * 0.30;
-            if (routeScore < chosenRouteScore) {
+            if (config.sandBrainEnabled) {
+                double routeUtility = 1.0 - Math.max(0.0, Math.min(1.0,
+                        routeCost / Math.max(8.0, radius * 2.0)));
+                SandBrain.Features features = new SandBrain.Features(
+                        candidate.proximityUtility,
+                        routeUtility,
+                        candidate.yieldUtility,
+                        candidate.clusterUtility,
+                        candidate.reliabilityUtility,
+                        candidate.visibilityUtility);
+                double learnedUtility = sandBrain.score(features);
+                // Keep a small deterministic heuristic component as a safe fallback.
+                double heuristicUtility = 1.0 / (1.0 + Math.max(0.0, routeScore));
+                double combinedUtility = learnedUtility * 0.85 + heuristicUtility * 0.15;
+                if (combinedUtility > chosenBrainScore) {
+                    chosenBrainScore = combinedUtility;
+                    chosen = candidate.pos;
+                    chosenFeatures = features;
+                }
+            } else if (routeScore < chosenRouteScore) {
                 chosenRouteScore = routeScore;
                 chosen = candidate.pos;
             }
         }
+
+        activeSandBrainTarget = config.sandBrainEnabled && chosen != null ? chosen.toImmutable() : null;
+        activeSandBrainFeatures = config.sandBrainEnabled ? chosenFeatures : null;
         return chosen;
     }
     private double getMiningApproachPathCost(MinecraftClient client, BlockPos sandPos) {
@@ -2378,6 +2416,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             region.failures = Math.min(1000, region.failures + 1);
         }
         region.updatedAt = System.currentTimeMillis();
+        if (pos != null && pos.equals(activeSandBrainTarget) && activeSandBrainFeatures != null) {
+            sandBrain.observe(activeSandBrainFeatures, success);
+            activeSandBrainTarget = null;
+            activeSandBrainFeatures = null;
+        }
         learningChanges++;
         pruneLearningRegions();
         if (learningChanges >= 12) saveLearning();
@@ -2405,10 +2448,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         try {
             if (Files.exists(path)) {
                 LearningData loaded = GSON.fromJson(Files.readString(path), LearningData.class);
-                if (loaded != null && loaded.regions != null) {
-                    learnedRegions.clear();
-                    learnedRegions.putAll(loaded.regions);
-                    pruneLearningRegions();
+                if (loaded != null) {
+                    if (loaded.regions != null) {
+                        learnedRegions.clear();
+                        learnedRegions.putAll(loaded.regions);
+                        pruneLearningRegions();
+                    }
+                    sandBrain.load(loaded.brain);
                 }
             }
         } catch (Exception ignored) {
@@ -2424,6 +2470,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             pruneLearningRegions();
             LearningData data = new LearningData();
             data.regions.putAll(learnedRegions);
+            data.brain = sandBrain.snapshot();
             writeJsonAtomically(path, data);
             learningChanges = 0;
             lastLearningSaveMillis = System.currentTimeMillis();
@@ -2612,6 +2659,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private static class LearningData {
         Map<String, RegionLearning> regions = new HashMap<>();
+        SandBrain.Model brain = new SandBrain.Model();
     }
 
     private static class RegionLearning {
@@ -2628,10 +2676,27 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final class SandCandidate {
         private final BlockPos pos;
         private final double baseScore;
+        private final double proximityUtility;
+        private final double yieldUtility;
+        private final double reliabilityUtility;
+        private final double clusterUtility;
+        private final double visibilityUtility;
 
-        private SandCandidate(BlockPos pos, double baseScore) {
+        private SandCandidate(BlockPos pos, double baseScore, double proximityUtility,
+                              double yieldUtility, double reliabilityUtility) {
+            this(pos, baseScore, proximityUtility, yieldUtility, reliabilityUtility, 0.0, 0.0);
+        }
+
+        private SandCandidate(BlockPos pos, double baseScore, double proximityUtility,
+                              double yieldUtility, double reliabilityUtility,
+                              double clusterUtility, double visibilityUtility) {
             this.pos = pos;
             this.baseScore = baseScore;
+            this.proximityUtility = proximityUtility;
+            this.yieldUtility = yieldUtility;
+            this.reliabilityUtility = reliabilityUtility;
+            this.clusterUtility = clusterUtility;
+            this.visibilityUtility = visibilityUtility;
         }
     }
 

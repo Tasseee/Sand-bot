@@ -69,6 +69,8 @@ public final class PshSettingsScreen extends Screen {
                     () -> config.performanceMonitorEnabled, value -> config.performanceMonitorEnabled = value);
             addToggle("screen.perfectsandharvester.achievements", rightX, top + rowGap * 6,
                     () -> config.achievementsEnabled, value -> config.achievementsEnabled = value);
+            addToggle("screen.perfectsandharvester.sand_brain", rightX, top + rowGap * 7,
+                    () -> config.sandBrainEnabled, value -> config.sandBrainEnabled = value);
         } else {
             addSlider("screen.perfectsandharvester.sand_radius", leftX, top, columnWidth,
                     4, 64, config.sandSearchRadius, value -> config.sandSearchRadius = value);

@@ -544,7 +544,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             } else {
                 int collectedBefore = pickupSweepCollectedTargets;
                 if (handleItemPickup(client)) {
-                    stopMining(client);
+                    // When already inside normal pickup reach, stay still and let
+                    // vanilla collect the item while ordinary grounded mining continues.
+                    if (isPickupTargetWithinReach(client)) {
+                        handleSandFarming(client);
+                    } else {
+                        stopMining(client);
+                    }
                     return;
                 }
                 // A successfully collected target advances the sweep. Let the next
@@ -1021,6 +1027,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return true;
     }
 
+    private boolean isPickupTargetWithinReach(MinecraftClient client) {
+        if (client.player == null || targetItemId < 0) return false;
+        Entity entity = client.world.getEntityById(targetItemId);
+        return entity instanceof ItemEntity item && item.isAlive()
+                && client.player.squaredDistanceTo(item) <= 0.95 * 0.95;
+    }
+
     private boolean handleItemPickup(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
         ItemEntity target = null;
@@ -1343,6 +1356,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (distance <= effectiveMiningRange) {
             stopMovement(client);
+            // Do not issue block-breaking actions while airborne or touching water.
+            if (!canMineInNormalGroundState(player)) {
+                stopMining(client);
+                return;
+            }
             if (!selectBestShovel(player)) {
                 handleMissingShovel(client, "Keine Schaufel in der Hotbar");
                 return;
@@ -1402,6 +1420,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                     return;
                 }
 
+                if (!canBreakBlockNormally(client, player, blockToMine, hitState)) {
+                    skipUnavailableSandTarget(client);
+                    return;
+                }
+
                 sandAimFailureTicks = 0;
                 boolean hasMiningTool = hitClearableFoliage
                         ? selectBestFoliageTool(player) : selectBestShovel(player);
@@ -1420,7 +1443,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                             ? sandColumnHeight(client.world, targetSand) : 0;
                     if (!client.interactionManager.attackBlock(blockToMine, blockHit.getSide())) {
                         miningTargetInitialColumnCount = 0;
-                        stopMining(client);
+                        skipUnavailableSandTarget(client);
                         return;
                     }
                     miningTarget = blockToMine.toImmutable();
@@ -1433,6 +1456,32 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (distance <= effectiveMiningRange + 3.0) easePitchToward(player, targetSand);
             walkToPoint(client, targetSand.toCenterPos(), effectiveMiningRange);
         }
+    }
+
+    private boolean canMineInNormalGroundState(ClientPlayerEntity player) {
+        return player.isOnGround() && !player.isTouchingWater()
+                && !player.isSubmergedInWater() && !player.isSwimming();
+    }
+
+    private boolean canBreakBlockNormally(MinecraftClient client, ClientPlayerEntity player,
+                                           BlockPos pos, BlockState blockState) {
+        if (client.interactionManager == null || blockState.isAir()) return false;
+        if (blockState.getHardness(client.world, pos) < 0.0f) return false;
+        return !player.isBlockBreakingRestricted(
+                client.world, pos, client.interactionManager.getCurrentGameMode());
+    }
+
+    private void skipUnavailableSandTarget(MinecraftClient client) {
+        BlockPos failedTarget = targetSand;
+        if (failedTarget != null) markSandTargetFailed(client, failedTarget, 80);
+        targetSand = null;
+        targetSelectedAtMillis = 0L;
+        targetApproachAtMillis = 0L;
+        sandAimFailureTicks = 0;
+        clearPath();
+        stopMining(client);
+        stopMovement(client);
+        scanTicks = 0;
     }
 
     private void skipUnhittableSandTarget(MinecraftClient client) {
@@ -2448,7 +2497,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         int safestSlot = -1;
         int safestRemainingDurability = -1;
-        int bestScore = -1;
+        double bestScore = -Double.MAX_VALUE;
         int plannedReserve = Math.max(config.shovelDurabilityThreshold,
                 config.shovelDurabilityReserve + getAdaptivePickupBatchSize(player));
 
@@ -2467,9 +2516,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                     Math.min(1.0, remaining / 500.0));
             double learnedPreference = config.sandBrainEnabled ? sandBrain.scoreTool(toolFeatures) : 0.0;
             // Tool tier remains the primary rule; learned preference only breaks same-tier ties.
-            int score = tier * 10_000 + (int) Math.round(durabilityRatio * 700)
-                    + (int) Math.round(learnedPreference * 299)
-                    + Math.min(remaining, 2_000);
+            // PlayerEntity's vanilla mining-speed calculation includes Efficiency.
+            // Ranking by it selects the genuinely faster shovel for sand.
+            double score = getSandMiningSpeedForSlot(player, slot) * 10_000.0
+                    + tier * 100.0 + durabilityRatio * 700.0
+                    + learnedPreference * 299.0 + Math.min(remaining, 2_000);
             if (score > bestScore) {
                 safestSlot = slot;
                 safestRemainingDurability = remaining;
@@ -2479,7 +2530,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (safestSlot < 0) {
-            int fallbackScore = -1;
+            double fallbackScore = -Double.MAX_VALUE;
             for (int slot = 0; slot < 9; slot++) {
                 ItemStack stack = player.getInventory().getStack(slot);
                 int tier = shovelTier(stack);
@@ -2494,9 +2545,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 double learnedPreference = config.sandBrainEnabled
                         ? sandBrain.scoreTool(toolFeatures) : 0.0;
                 // Even below the preferred reserve, favor tool tier before remaining durability.
-                int score = tier * 10_000 + (int) Math.round(durabilityRatio * 700)
-                        + (int) Math.round(learnedPreference * 299)
-                        + Math.min(remaining, 2_000);
+                double score = getSandMiningSpeedForSlot(player, slot) * 10_000.0
+                        + tier * 100.0 + durabilityRatio * 700.0
+                        + learnedPreference * 299.0 + Math.min(remaining, 2_000);
                 if (score > fallbackScore) {
                     fallbackScore = score;
                     safestSlot = slot;
@@ -2510,6 +2561,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         player.getInventory().setSelectedSlot(safestSlot);
         if (!config.sandBrainEnabled) activeToolBrainFeatures = null;
         return true;
+    }
+
+    private float getSandMiningSpeedForSlot(ClientPlayerEntity player, int slot) {
+        int previousSlot = player.getInventory().getSelectedSlot();
+        if (previousSlot != slot) player.getInventory().setSelectedSlot(slot);
+        float speed = player.getBlockBreakingSpeed(Blocks.SAND.getDefaultState());
+        if (previousSlot != slot) player.getInventory().setSelectedSlot(previousSlot);
+        return Math.max(0.0f, speed);
     }
 
     private boolean selectBestFoliageTool(ClientPlayerEntity player) {

@@ -76,6 +76,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final int BREAK_CONFIRMATION_TICKS = 7;
     private static final int NEXT_TARGET_SCAN_DELAY_TICKS = 1;
     private static final int FAILED_SAND_TARGET_COOLDOWN_TICKS = 240;
+    // Count only failed aim/raycast checks after the view has reached the target.
+    private static final int MAX_SAND_AIM_FAILURES = 5;
     private static final int MAX_LEARNED_REGIONS = 256;
 
     private static KeyBinding toggleKey;
@@ -1395,7 +1397,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 var raycast = player.raycast(player.getBlockInteractionRange(), 1.0f, false);
                 if (!(raycast instanceof BlockHitResult blockHit)) {
                     stopMining(client);
-                    sandAimFailureTicks++;
+                    if (++sandAimFailureTicks >= MAX_SAND_AIM_FAILURES) {
+                        skipUnhittableSandTarget(client);
+                    }
                     return;
                 }
 
@@ -1415,14 +1419,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         sandAimFailureTicks = 0;
                     } else {
                         sandAimFailureTicks++;
-                        if (sandAimFailureTicks >= 20) {
-                            markSandTargetFailed(client, targetSand, FAILED_SAND_TARGET_COOLDOWN_TICKS);
-                            targetSand = null;
-                            targetSelectedAtMillis = 0L;
-                            targetApproachAtMillis = 0L;
-                            sandAimFailureTicks = 0;
-                            clearPath();
-                            stopMovement(client);
+                        if (sandAimFailureTicks >= MAX_SAND_AIM_FAILURES) {
+                            skipUnhittableSandTarget(client);
                         } else {
                             double closerRange = Math.max(1.0,
                                     Math.min(effectiveMiningRange - 0.75, distance - 0.25));
@@ -1449,6 +1447,25 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             stopMining(client);
             walkToPoint(client, targetSand.toCenterPos(), effectiveMiningRange);
         }
+    }
+
+    private void skipUnhittableSandTarget(MinecraftClient client) {
+        BlockPos failedTarget = targetSand;
+        if (failedTarget != null) {
+            // Cool down this target and record a failed attempt so the next scan
+            // can choose another reachable block instead of looping on the same one.
+            markSandTargetFailed(client, failedTarget, FAILED_SAND_TARGET_COOLDOWN_TICKS);
+        }
+        targetSand = null;
+        targetSelectedAtMillis = 0L;
+        targetApproachAtMillis = 0L;
+        sandAimFailureTicks = 0;
+        sandStuckTicks = 0;
+        lastSandDistance = Double.MAX_VALUE;
+        clearPath();
+        stopMining(client);
+        stopMovement(client);
+        scanTicks = 0;
     }
 
     private BlockPos findNearestSand(MinecraftClient client) {

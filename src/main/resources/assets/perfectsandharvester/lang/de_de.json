@@ -4,7 +4,7 @@
   "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistik-Dashboard",
   "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD-Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
-  "screen.perfectsandharvester.title": "Perfect Sand Harvester 5.0",
+  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.1",
   "screen.perfectsandharvester.description": "Funktionen und Einstellungen",
   "screen.perfectsandharvester.features": "Funktionen",
   "screen.perfectsandharvester.tuning": "Reichweite und Verhalten",
@@ -41,5 +41,8 @@
   "screen.perfectsandharvester.hud_editor_hint": "Passe Position und Größe an – die Vorschau zeigt deine Live-Statistiken.",
   "screen.perfectsandharvester.hud_reset": "Zurücksetzen",
   "screen.perfectsandharvester.dashboard": "Statistik-Dashboard",
-  "screen.perfectsandharvester.dashboard_subtitle": "Session, Gesamtwerte und Performance"
+  "screen.perfectsandharvester.dashboard_subtitle": "Session, Gesamtwerte und Performance",
+  "screen.perfectsandharvester.route_candidates": "Routen-Kandidaten pro Scan",
+  "screen.perfectsandharvester.cluster_radius": "Sand-Cluster-Radius",
+  "screen.perfectsandharvester.path_cache": "Wegpunkt-Cache (Ticks)"
 }

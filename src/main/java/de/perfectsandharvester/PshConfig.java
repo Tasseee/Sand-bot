@@ -16,6 +16,11 @@ public class PshConfig {
 
     public boolean smartPathfindingEnabled = true;
     public int pathfindingMaxNodes = 1800;
+    // Performance tuning for resource-aware sand target planning.
+    public int routeCandidateLimit = 6;
+    public int sandClusterRadius = 4;
+    public int pathCacheTicks = 12;
+    public double sandClusterBonus = 0.45;
     public boolean smartInventoryEnabled = true;
     public boolean antiStuckEnabled = true;
     public boolean autoToolManagement = true;
@@ -94,6 +99,10 @@ public class PshConfig {
         maxStuckTicks = clamp(maxStuckTicks, 10, 1200);
         antiStuckRecoveryAttempts = clamp(antiStuckRecoveryAttempts, 1, 10);
         pathfindingMaxNodes = clamp(pathfindingMaxNodes, 100, 5000);
+        routeCandidateLimit = clamp(routeCandidateLimit, 2, 12);
+        sandClusterRadius = clamp(sandClusterRadius, 1, 10);
+        pathCacheTicks = clamp(pathCacheTicks, 4, 40);
+        sandClusterBonus = clamp(sandClusterBonus, 0.0, 2.0);
         rtpButtonX = clamp(rtpButtonX, 0, 1920);
         rtpButtonY = clamp(rtpButtonY, 0, 1080);
         rtpMenuTimeoutTicks = clamp(rtpMenuTimeoutTicks, 20, 1200);

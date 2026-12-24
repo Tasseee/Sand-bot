@@ -51,13 +51,17 @@ import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import org.lwjgl.glfw.GLFW;
 
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -104,7 +108,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int sandAimFailureTicks;
     private int sandStuckTicks;
     private double lastSandDistance = Double.MAX_VALUE;
-    private final List<BlockPos> sandCache = new ArrayList<>();
+    // LinkedHashSet keeps scan order while avoiding repeated O(n) duplicate checks.
+    private final Set<BlockPos> sandCache = new LinkedHashSet<>();
     private BlockPos sandCacheCenter;
     private int sandCacheAge;
     private boolean sandCacheBuilt;
@@ -1360,17 +1365,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
         if (sandCacheAge > 0) sandCacheAge--;
 
-        BlockPos best = null;
-        double bestScore = Double.MAX_VALUE;
-        BlockPos bestVisible = null;
-        double bestVisibleScore = Double.MAX_VALUE;
-
-        // Prefer a small cluster around the block just mined. This keeps the
-        // harvesting route local instead of immediately turning toward distant sand.
-        BlockPos bestCluster = null;
-        double bestClusterScore = Double.MAX_VALUE;
-        BlockPos bestVisibleCluster = null;
-        double bestVisibleClusterScore = Double.MAX_VALUE;
+        // Build a utility-ranked shortlist. Sand columns and nearby clusters have
+        // higher yield per trip, while visibility and learned route outcomes keep
+        // the planner grounded in reachable, previously reliable locations.
+        List<SandCandidate> candidates = new ArrayList<>();
         double reach = player.getBlockInteractionRange();
 
         var iterator = sandCache.iterator();
@@ -1388,81 +1386,76 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             double turnPenalty = Math.abs(normalizeAngle(candidateYaw - player.getYaw())) / 180.0 * 4.0;
             double verticalPenalty = Math.abs(toCandidate.y) * 0.35;
             double learnedPenalty = getRegionLearningPenalty(client, candidate);
-            double score = distance + turnPenalty + verticalPenalty + learnedPenalty;
-            if (score < bestScore) {
-                bestScore = score;
-                best = candidate;
-            }
 
-            boolean nearLastMined = false;
-            double clusterDistance = 0.0;
+            // A taller column yields more sand without requiring another approach.
+            int columnCount = Math.min(8, countSandColumn(client.world, candidate));
+            double columnBonus = Math.max(0, columnCount - 1) * 0.35;
+
+            // Prefer continuing a nearby local cluster, but do not force it when
+            // the candidate has a substantially better route or resource yield.
+            double continuityBonus = 0.0;
             if (lastMinedSandPos != null) {
                 int dx = candidate.getX() - lastMinedSandPos.getX();
                 int dy = Math.abs(candidate.getY() - lastMinedSandPos.getY());
                 int dz = candidate.getZ() - lastMinedSandPos.getZ();
-                clusterDistance = Math.sqrt(dx * dx + dz * dz);
-                nearLastMined = clusterDistance <= 5.0 && dy <= 4;
-            }
-
-            if (nearLastMined) {
-                double localScore = distance + turnPenalty * 0.65
-                        + verticalPenalty + clusterDistance * 0.55 + learnedPenalty;
-                if (localScore < bestClusterScore) {
-                    bestClusterScore = localScore;
-                    bestCluster = candidate;
-                }
-                if (player.getEyePos().distanceTo(candidate.toCenterPos()) <= reach
-                        && canSeeSandBlock(client, candidate)
-                        && localScore < bestVisibleClusterScore) {
-                    bestVisibleClusterScore = localScore;
-                    bestVisibleCluster = candidate;
+                if (dx * dx + dz * dz <= config.sandClusterRadius * config.sandClusterRadius && dy <= 4) {
+                    continuityBonus = 0.75;
                 }
             }
 
-            if (player.getEyePos().distanceTo(candidate.toCenterPos()) <= reach
-                    && canSeeSandBlock(client, candidate) && score < bestVisibleScore) {
-                bestVisibleScore = score;
-                bestVisible = candidate;
+            double score = distance + turnPenalty + verticalPenalty + learnedPenalty
+                    - columnBonus - continuityBonus;
+            candidates.add(new SandCandidate(candidate, score));
+        }
+
+        candidates.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
+
+        // Estimate local cluster density only for a bounded shortlist. This avoids
+        // a quadratic world scan while still identifying productive nearby patches.
+        int clusterChecks = Math.min(candidates.size(), Math.max(24, config.routeCandidateLimit * 5));
+        List<SandCandidate> clusterRanked = new ArrayList<>(clusterChecks);
+        int clusterRadiusSquared = config.sandClusterRadius * config.sandClusterRadius;
+        for (int i = 0; i < clusterChecks; i++) {
+            SandCandidate candidate = candidates.get(i);
+            int neighbors = 0;
+            for (BlockPos other : sandCache) {
+                if (other.equals(candidate.pos)) continue;
+                int dx = other.getX() - candidate.pos.getX();
+                int dy = Math.abs(other.getY() - candidate.pos.getY());
+                int dz = other.getZ() - candidate.pos.getZ();
+                if (dx * dx + dz * dz <= clusterRadiusSquared && dy <= 4) {
+                    neighbors++;
+                    if (neighbors >= 5) break;
+                }
             }
+
+            double clusterBonus = Math.min(5, neighbors) * config.sandClusterBonus;
+            double visibilityBonus = player.getEyePos().distanceTo(candidate.pos.toCenterPos()) <= reach
+                    && canSeeSandBlock(client, candidate.pos) ? 1.5 : 0.0;
+            clusterRanked.add(new SandCandidate(candidate.pos,
+                    candidate.baseScore - clusterBonus - visibilityBonus));
         }
 
-        // A visible nearby block is more reliable than an occluded cluster
-        // candidate: prefer blocks that can be mined from the current position.
-        // Test a small ranked shortlist against the actual A* route before committing.
-        // This avoids repeatedly walking toward sand that has no safe approach.
-        // Keep visibility/cluster preferences but compare real route lengths too.
-        // A slightly farther target can win when its safe path is much shorter.
-        List<SandCandidate> rankedCandidates = new ArrayList<>();
-        if (bestVisibleCluster != null) rankedCandidates.add(new SandCandidate(bestVisibleCluster, bestVisibleClusterScore - 3.0));
-        if (bestVisible != null) rankedCandidates.add(new SandCandidate(bestVisible, bestVisibleScore - 1.5));
-        if (bestCluster != null) rankedCandidates.add(new SandCandidate(bestCluster, bestClusterScore + 0.5));
-        if (best != null) rankedCandidates.add(new SandCandidate(best, bestScore + 1.5));
-
-        Map<BlockPos, Double> candidateBaseScores = new HashMap<>();
-        for (SandCandidate candidate : rankedCandidates) {
-            candidateBaseScores.merge(candidate.pos, candidate.baseScore, Math::min);
-        }
+        clusterRanked.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
 
         BlockPos chosen = null;
         double chosenRouteScore = Double.MAX_VALUE;
-        int checked = 0;
-        for (Map.Entry<BlockPos, Double> candidateEntry : candidateBaseScores.entrySet()) {
-            if (checked++ >= 8) break;
-            BlockPos candidate = candidateEntry.getKey();
-            double routeCost = getMiningApproachPathCost(client, candidate);
+        int checked = Math.min(config.routeCandidateLimit, clusterRanked.size());
+        for (int i = 0; i < checked; i++) {
+            SandCandidate candidate = clusterRanked.get(i);
+            double routeCost = getMiningApproachPathCost(client, candidate.pos);
             if (!Double.isFinite(routeCost)) {
-                markSandTargetFailed(client, candidate, 80);
+                markSandTargetFailed(client, candidate.pos, 80);
                 continue;
             }
-            double routeScore = candidateEntry.getValue() + routeCost * 0.30;
+            double routeScore = candidate.baseScore + routeCost * 0.30;
             if (routeScore < chosenRouteScore) {
                 chosenRouteScore = routeScore;
-                chosen = candidate;
+                chosen = candidate.pos;
             }
         }
         return chosen;
     }
-
     private double getMiningApproachPathCost(MinecraftClient client, BlockPos sandPos) {
         ClientPlayerEntity player = client.player;
         double eyeDistance = player.getEyePos().distanceTo(sandPos.toCenterPos());
@@ -1633,7 +1626,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (pathGoal == null || !pathGoal.equals(goal) || pathAge <= 0 || pathIndex >= currentPath.size()) {
             currentPath = findPath(client, player.getBlockPos(), goal);
             pathGoal = goal;
-            pathAge = currentPath.isEmpty() ? 3 : 12;
+            pathAge = currentPath.isEmpty() ? 3 : config.pathCacheTicks;
             pathIndex = 0;
         } else {
             pathAge--;
@@ -1767,6 +1760,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 Comparator.comparingDouble(node -> node.score));
         Map<BlockPos, Double> costs = new HashMap<>();
         Map<BlockPos, BlockPos> previous = new HashMap<>();
+        Map<BlockPos, Boolean> walkableCache = new HashMap<>();
         Set<BlockPos> closed = new HashSet<>();
         open.add(new PathNode(start, 0.0, pathHeuristic(start, goal)));
         costs.put(start, 0.0);
@@ -1800,13 +1794,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         // be valid standing nodes at the same elevation change.
                         BlockPos sideX = current.pos.add(direction[0], dy, 0);
                         BlockPos sideZ = current.pos.add(0, dy, direction[1]);
-                        if (!isPathNode(client, sideX) || !isPathNode(client, sideZ)) continue;
+                        if (!isPathNodeCached(client, sideX, walkableCache)
+                                || !isPathNodeCached(client, sideZ, walkableCache)) continue;
                     }
                     if (Math.abs(next.getY() - start.getY()) > 4
                             || Math.abs(next.getX() - start.getX()) > 32
                             || Math.abs(next.getZ() - start.getZ()) > 32
                             || closed.contains(next)
-                            || (!next.equals(goal) && !isPathNode(client, next))) continue;
+                            || (!next.equals(goal) && !isPathNodeCached(client, next, walkableCache))) continue;
 
                     double stepCost = (diagonal ? Math.sqrt(2.0) : 1.0) + Math.abs(dy) * 0.65;
                     double newCost = current.cost + stepCost;
@@ -1835,6 +1830,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         if (!isPassable(client.world, feet) || !isPassable(client.world, feet.up())) return false;
         BlockState ground = client.world.getBlockState(feet.down());
         return isSafeGround(ground) || isWater(ground);
+    }
+
+    private boolean isPathNodeCached(MinecraftClient client, BlockPos feet,
+                                     Map<BlockPos, Boolean> cache) {
+        BlockPos immutable = feet.toImmutable();
+        return cache.computeIfAbsent(immutable, pos -> isPathNode(client, pos));
     }
 
     private boolean selectBestShovel(ClientPlayerEntity player) {
@@ -2219,11 +2220,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void saveLearning() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-learning.json");
         try {
-            Files.createDirectories(path.getParent());
             pruneLearningRegions();
             LearningData data = new LearningData();
             data.regions.putAll(learnedRegions);
-            Files.writeString(path, GSON.toJson(data));
+            writeJsonAtomically(path, data);
             learningChanges = 0;
             lastLearningSaveMillis = System.currentTimeMillis();
         } catch (Exception ignored) {
@@ -2337,6 +2337,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
     }
 
+    private void writeJsonAtomically(Path path, Object value) throws IOException {
+        Path parent = path.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Path temporary = path.resolveSibling(path.getFileName().toString() + ".tmp");
+        Files.writeString(temporary, GSON.toJson(value));
+        try {
+            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     private void loadConfig() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".json");
         try {
@@ -2356,9 +2369,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void saveConfig() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".json");
         try {
-            Files.createDirectories(path.getParent());
             config.sanitize();
-            Files.writeString(path, GSON.toJson(config));
+            writeJsonAtomically(path, config);
         } catch (Exception ignored) {
             // Config saving should not crash the client.
         }
@@ -2381,12 +2393,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void saveStats() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + "-stats.json");
         try {
-            Files.createDirectories(path.getParent());
             Stats stats = new Stats();
             stats.sand = statSand;
             stats.rtp = statRtp;
             stats.items = statItems;
-            Files.writeString(path, GSON.toJson(stats));
+            writeJsonAtomically(path, stats);
         } catch (Exception ignored) {
             // Statistics must never crash the client.
         }

@@ -74,3 +74,7 @@ Menu-slot values are fallback settings for HugoSMP layouts that do not expose re
 ## Important
 
 Automated gameplay may be restricted by a multiplayer server's rules or anti-cheat. Check the server rules before using the mod. This project does not guarantee compatibility with server-side menus or commands.
+
+## Measuring performance
+
+With the performance monitor enabled, `latest.log` gets one `[PSH metrics]` line per minute of active farming: blocks per minute, average break interval, approach time, movement stops, failed targets, scan times and mod tick time. Compare versions in the same area with the same shovel and reset the area between runs.

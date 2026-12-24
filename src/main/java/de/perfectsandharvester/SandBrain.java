@@ -29,9 +29,14 @@ public final class SandBrain {
     }
 
     public void observe(Features features, boolean success) {
-        if (features != null) {
+        observe(features, success ? 1.0 : -1.0);
+    }
+
+    /** Graded feedback in [-1, 1], e.g. based on mining-cycle duration. */
+    public void observe(Features features, double reward) {
+        if (features != null && Double.isFinite(reward)) {
             model.observations++;
-            update(model.weights, features.toArray(), success);
+            update(model.weights, features.toArray(), Math.max(-1.0, Math.min(1.0, reward)));
             stamp();
         }
     }
@@ -39,7 +44,7 @@ public final class SandBrain {
     public void observeItem(ItemFeatures features, boolean success) {
         if (features != null) {
             model.itemObservations++;
-            update(model.itemWeights, features.toArray(), success);
+            update(model.itemWeights, features.toArray(), success ? 1.0 : -1.0);
             stamp();
         }
     }
@@ -47,13 +52,12 @@ public final class SandBrain {
     public void observeTool(ToolFeatures features, boolean success) {
         if (features != null) {
             model.toolObservations++;
-            update(model.toolWeights, features.toArray(), success);
+            update(model.toolWeights, features.toArray(), success ? 1.0 : -1.0);
             stamp();
         }
     }
 
-    private void update(double[] weights, double[] values, boolean success) {
-        double reward = success ? 1.0 : -1.0;
+    private void update(double[] weights, double[] values, double reward) {
         long observations = model.observations + model.itemObservations + model.toolObservations;
         double rate = LEARNING_RATE / Math.sqrt(1.0 + observations / 40.0);
         for (int i = 0; i < weights.length; i++) {

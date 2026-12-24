@@ -1550,9 +1550,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return countSandColumn(world, base) + countFallingBlocks(world, base);
     }
 
+    // Pending breaks temporarily reserve their vertical column while sand settles.
+    private boolean hasPendingBreakBelow(BlockPos candidate) {
+        for (int drop = 0; drop <= 8; drop++) {
+            if (pendingBreaks.containsKey(candidate.down(drop))) return true;
+        }
+        return false;
+    }
+
     // Fast path: visible, already-reachable sand should not require route ranking or A*.
     private BlockPos findDirectTarget(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
+        activeSandBrainTarget = null;
+        activeSandBrainFeatures = null;
         double reach = Math.min(config.miningRange,
                 Math.max(1.0, player.getBlockInteractionRange() - 0.35));
         Vec3d eye = player.getEyePos();
@@ -1567,9 +1577,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 for (int dy = -range; dy <= range; dy++) {
                     pos.set(feet.getX() + dx, (int) Math.floor(eye.y) + dy, feet.getZ() + dz);
                     if (!client.world.getBlockState(pos).isOf(Blocks.SAND)) continue;
-                    if (blockedSandTargets.containsKey(pos)
-                            || pendingBreaks.containsKey(pos)
-                            || pendingBreaks.containsKey(pos.down())) continue;
+                    if (blockedSandTargets.containsKey(pos) || hasPendingBreakBelow(pos)) continue;
 
                     // Never mine the block directly supporting the player's feet.
                     if (pos.getX() == feet.getX() && pos.getZ() == feet.getZ()
@@ -1643,6 +1651,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         PriorityQueue<SandCandidate> candidates = new PriorityQueue<>(shortlistLimit,
                 Comparator.comparingDouble((SandCandidate candidate) -> candidate.baseScore).reversed());
         double reach = player.getBlockInteractionRange();
+        BlockPos playerFeet = player.getBlockPos();
         Map<Long, Double> regionPenalties = new HashMap<>();
 
         var iterator = sandCache.iterator();
@@ -1652,9 +1661,11 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 iterator.remove();
                 continue;
             }
-            if (blockedSandTargets.containsKey(candidate)
-                    || pendingBreaks.containsKey(candidate)
-                    || pendingBreaks.containsKey(candidate.down())) continue;
+            if (blockedSandTargets.containsKey(candidate) || hasPendingBreakBelow(candidate)) continue;
+            // Do not remove the sand column that currently supports the player.
+            if (candidate.getX() == playerFeet.getX()
+                    && candidate.getZ() == playerFeet.getZ()
+                    && candidate.getY() < playerFeet.getY()) continue;
 
             Vec3d toCandidate = candidate.toCenterPos().subtract(player.getEyePos());
             double distance = toCandidate.length();

@@ -1399,8 +1399,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
                 if (!hitSandTarget && !hitSnowCover && !hitClearableFoliage) {
                     if (client.world.getBlockState(blockToMine).isOf(Blocks.SAND)) {
-                        // Switch directly to this verified sand block without
-                        // cancelling the currently held mining interaction.
+                        // End an interaction with the previous block before
+                        // changing the selected target to this verified sand block.
+                        if (!blockToMine.equals(miningTarget)) stopMining(client);
                         targetSand = blockToMine.toImmutable();
                         targetSelectedAtMillis = System.currentTimeMillis();
                         targetApproachAtMillis = 0L;
@@ -2829,8 +2830,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     }
 
     private void stopMining(MinecraftClient client) {
-        if (client.interactionManager != null
-                && (miningTarget != null || client.interactionManager.isBreakingBlock())) {
+        // The vanilla interaction manager clears its breaking state itself when
+        // a block is successfully destroyed. Do not send a second cancel for it.
+        if (client.interactionManager != null && client.interactionManager.isBreakingBlock()) {
             client.interactionManager.cancelBlockBreaking();
         }
         miningTarget = null;

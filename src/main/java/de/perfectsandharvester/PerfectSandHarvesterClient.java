@@ -129,6 +129,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private final SandBrain sandBrain = new SandBrain();
     private BlockPos activeSandBrainTarget;
     private SandBrain.Features activeSandBrainFeatures;
+    // Separate learning context for item routing and tool selection.
+    private SandBrain.ItemFeatures nextItemBrainFeatures;
+    private SandBrain.ItemFeatures activeItemBrainFeatures;
+    private SandBrain.ToolFeatures activeToolBrainFeatures;
     private int learningChanges;
     private long lastLearningSaveMillis;
     private List<BlockPos> currentPath = List.of();
@@ -973,6 +977,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 // Do not count disappearance alone: the item may have despawned or
                 // another player may have collected it.
                 blockedItemIds.add(targetItemId);
+                recordItemBrainOutcome(false);
                 clearItemTarget();
                 return false;
             }
@@ -986,6 +991,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 pendingPickupItem = target.getStack().getItem();
                 pendingPickupInventoryCount = countInventoryItem(player, pendingPickupItem);
                 pendingPickupMissingTicks = 0;
+                activeItemBrainFeatures = config.sandBrainEnabled ? nextItemBrainFeatures : null;
+                nextItemBrainFeatures = null;
                 itemStuckTicks = itemPickupWaitTicks = 0;
                 lastItemDistance = Double.MAX_VALUE;
             }
@@ -1007,6 +1014,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             itemPickupWaitTicks++;
             if (itemPickupWaitTicks > 20) {
                 blockedItemIds.add(target.getId());
+                recordItemBrainOutcome(false);
                 clearItemTarget();
                 return false;
             }
@@ -1027,6 +1035,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             // consume the global anti-stuck retries or pause the whole farm.
             // Skip this entity for the normal blocked-item cooldown and resume.
             blockedItemIds.add(target.getId());
+            recordItemBrainOutcome(false);
             clearItemTarget();
             clearPath();
             stopMovement(client);
@@ -1049,8 +1058,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             statItems += confirmed;
             sessionItems += confirmed;
             pendingItemCount -= confirmed;
-            if (pendingItemCount == 0 && pickupSweepActive) {
-                pickupSweepCollectedTargets++;
+            if (pendingItemCount == 0) {
+                recordItemBrainOutcome(true);
+                if (pickupSweepActive) pickupSweepCollectedTargets++;
             }
         }
         pendingPickupInventoryCount = now;
@@ -1089,6 +1099,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         stopMovement(client);
     }
 
+    private void recordItemBrainOutcome(boolean success) {
+        if (activeItemBrainFeatures != null) {
+            sandBrain.observeItem(activeItemBrainFeatures, success);
+            activeItemBrainFeatures = null;
+        }
+    }
+
     private void clearItemTarget() {
         targetItemId = -1;
         itemStuckTicks = itemPickupWaitTicks = pendingItemCount = 0;
@@ -1125,7 +1142,13 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
             double score = distance + turnPenalty + verticalPenalty
                     + overflowPenalty + capacityPressure - stackValue - sandPriority;
-            ranked.add(new ItemCandidate(item, score));
+            double proximityUtility = 1.0 - Math.max(0.0, Math.min(1.0, distance / Math.max(1.0, radius)));
+            double quantityUtility = Math.max(0.0, Math.min(1.0, usefulCount / 64.0));
+            double capacityUtility = Math.max(0.0, Math.min(1.0,
+                    (double) availableCapacity / Math.max(1, stack.getMaxCount())));
+            double sandUtility = stack.isOf(Items.SAND) ? 1.0 : 0.35;
+            ranked.add(new ItemCandidate(item, score, proximityUtility, quantityUtility,
+                    capacityUtility, sandUtility));
         }
 
         ranked.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
@@ -1141,16 +1164,32 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         ItemEntity best = null;
         double bestScore = Double.MAX_VALUE;
+        double bestBrainScore = -Double.MAX_VALUE;
+        SandBrain.ItemFeatures bestFeatures = null;
         for (int i = 0; i < limit; i++) {
             ItemCandidate candidate = ranked.get(i);
             double routeCost = routeCosts.get(i);
             if (!Double.isFinite(routeCost)) continue;
             double score = candidate.baseScore + routeCost * 0.35;
-            if (score < bestScore) {
+            if (config.sandBrainEnabled) {
+                double routeUtility = 1.0 - Math.max(0.0, Math.min(1.0, routeCost / Math.max(1.0, radius * 2.0)));
+                SandBrain.ItemFeatures features = new SandBrain.ItemFeatures(
+                        candidate.proximityUtility, routeUtility, candidate.quantityUtility,
+                        candidate.capacityUtility, candidate.sandUtility);
+                double learned = sandBrain.scoreItem(features);
+                double heuristic = 1.0 / (1.0 + Math.max(0.0, score));
+                double combined = learned * 0.85 + heuristic * 0.15;
+                if (combined > bestBrainScore) {
+                    bestBrainScore = combined;
+                    best = candidate.item;
+                    bestFeatures = features;
+                }
+            } else if (score < bestScore) {
                 bestScore = score;
                 best = candidate.item;
             }
         }
+        nextItemBrainFeatures = bestFeatures;
         return best;
     }
 
@@ -1218,6 +1257,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             long approachMillis = targetApproachAtMillis > 0L
                     ? Math.max(0L, targetApproachAtMillis - targetSelectedAtMillis) : -1L;
             recordRegionOutcome(client, pending, true, approachMillis);
+            if (config.sandBrainEnabled && activeToolBrainFeatures != null) {
+                sandBrain.observeTool(activeToolBrainFeatures, true);
+                activeToolBrainFeatures = null;
+            }
             rollbackRetryTarget = null;
             rollbackRetryCount = 0;
             checkAchievements(client);
@@ -2079,12 +2122,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (remaining <= plannedReserve) continue;
             double durabilityRatio = stack.isDamageable()
                     ? (double) remaining / stack.getMaxDamage() : 1.0;
-            int score = tier * 10_000 + (int) Math.round(durabilityRatio * 999)
+            SandBrain.ToolFeatures toolFeatures = new SandBrain.ToolFeatures(
+                    tier / 5.0, durabilityRatio,
+                    Math.min(1.0, remaining / 500.0));
+            double learnedPreference = config.sandBrainEnabled ? sandBrain.scoreTool(toolFeatures) : 0.0;
+            // Tool tier remains the primary rule; learned preference only breaks same-tier ties.
+            int score = tier * 10_000 + (int) Math.round(durabilityRatio * 700)
+                    + (int) Math.round(learnedPreference * 299)
                     + Math.min(remaining, 2_000);
             if (score > bestScore) {
                 safestSlot = slot;
                 safestRemainingDurability = remaining;
                 bestScore = score;
+                activeToolBrainFeatures = toolFeatures;
             }
         }
 
@@ -2104,6 +2154,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         if (safestSlot < 0) return false;
         player.getInventory().setSelectedSlot(safestSlot);
+        if (!config.sandBrainEnabled) activeToolBrainFeatures = null;
         return true;
     }
 
@@ -2348,6 +2399,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         int usableSandSlots = emptySlots + partialSandStacks;
         int foodLevel = player.getHungerManager().getFoodLevel();
+        if (config.sandBrainEnabled) {
+            double freeSlotRatio = Math.max(0.0, Math.min(1.0, usableSandSlots / 36.0));
+            double foodRatio = Math.max(0.0, Math.min(1.0, foodLevel / 20.0));
+            double urgency = sandBrain.scoreInventoryUrgency(
+                    new SandBrain.InventoryFeatures(1.0 - freeSlotRatio, 1.0 - foodRatio));
+            int batch = BLOCKS_PER_PICKUP_SWEEP - (int) Math.round(urgency * 3.0);
+            if (foodLevel <= Math.max(6, config.sprintFoodThreshold)) batch = Math.min(batch, 2);
+            return Math.max(1, Math.min(BLOCKS_PER_PICKUP_SWEEP, batch));
+        }
         if (foodLevel <= Math.max(6, config.sprintFoodThreshold)) return 2;
         if (usableSandSlots <= 1) return 1;
         if (usableSandSlots <= 3) return 2;
@@ -2703,10 +2763,19 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final class ItemCandidate {
         private final ItemEntity item;
         private final double baseScore;
+        private final double proximityUtility;
+        private final double quantityUtility;
+        private final double capacityUtility;
+        private final double sandUtility;
 
-        private ItemCandidate(ItemEntity item, double baseScore) {
+        private ItemCandidate(ItemEntity item, double baseScore, double proximityUtility,
+                              double quantityUtility, double capacityUtility, double sandUtility) {
             this.item = item;
             this.baseScore = baseScore;
+            this.proximityUtility = proximityUtility;
+            this.quantityUtility = quantityUtility;
+            this.capacityUtility = capacityUtility;
+            this.sandUtility = sandUtility;
         }
     }
 

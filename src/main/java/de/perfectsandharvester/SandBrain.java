@@ -1,66 +1,99 @@
 package de.perfectsandharvester;
 
 /**
- * Small, fully local adaptive decision model for sand target selection.
- *
- * It learns which target characteristics correlate with successful mining:
- * proximity, route accessibility, expected column yield, local cluster density,
- * historical region reliability, and direct visibility.
- *
- * The model only changes target ranking. It does not generate input, manipulate
- * timing, or attempt to disguise automated behavior.
+ * Local adaptive decision model for mining targets, item collection, tool
+ * selection and inventory urgency. It ranks ordinary gameplay choices only.
  */
 public final class SandBrain {
-    private static final double[] DEFAULT_WEIGHTS = {
-            0.18, // proximity
-            0.24, // route accessibility
-            0.20, // expected yield
-            0.15, // cluster density
-            0.13, // region reliability
-            0.10  // direct visibility
-    };
+    private static final double[] DEFAULT_MINING_WEIGHTS = {0.18, 0.24, 0.20, 0.15, 0.13, 0.10};
+    private static final double[] DEFAULT_ITEM_WEIGHTS = {0.20, 0.28, 0.20, 0.16, 0.16};
+    private static final double[] DEFAULT_TOOL_WEIGHTS = {0.20, 0.55, 0.25};
+    private static final double[] DEFAULT_INVENTORY_WEIGHTS = {0.78, 0.22};
     private static final double LEARNING_RATE = 0.035;
     private Model model = new Model();
 
     public double score(Features features) {
-        if (features == null) return 0.0;
-        double[] values = features.toArray();
-        double result = 0.0;
-        for (int i = 0; i < DEFAULT_WEIGHTS.length; i++) {
-            result += model.weights[i] * values[i];
-        }
-        return clamp(result, 0.0, 1.0);
+        return scoreVector(features == null ? null : features.toArray(), model.weights);
     }
 
-    /**
-     * Online reward update. Successful targets reinforce above-average traits;
-     * failed targets reduce their influence. Weights remain bounded and normalized.
-     */
-    public void observe(Features features, boolean success) {
-        if (features == null) return;
-        double[] values = features.toArray();
-        double reward = success ? 1.0 : -1.0;
-        double rate = LEARNING_RATE / Math.sqrt(1.0 + model.observations / 40.0);
+    public double scoreItem(ItemFeatures features) {
+        return scoreVector(features == null ? null : features.toArray(), model.itemWeights);
+    }
 
-        for (int i = 0; i < model.weights.length; i++) {
-            double centeredFeature = values[i] - 0.5;
-            model.weights[i] = clamp(
-                    model.weights[i] + reward * rate * centeredFeature,
-                    0.05, 0.45);
+    public double scoreTool(ToolFeatures features) {
+        return scoreVector(features == null ? null : features.toArray(), model.toolWeights);
+    }
+
+    public double scoreInventoryUrgency(InventoryFeatures features) {
+        return scoreVector(features == null ? null : features.toArray(), model.inventoryWeights);
+    }
+
+    public void observe(Features features, boolean success) {
+        if (features != null) {
+            model.observations++;
+            update(model.weights, features.toArray(), success);
+            stamp();
         }
-        normalizeWeights();
-        model.observations++;
+    }
+
+    public void observeItem(ItemFeatures features, boolean success) {
+        if (features != null) {
+            model.itemObservations++;
+            update(model.itemWeights, features.toArray(), success);
+            stamp();
+        }
+    }
+
+    public void observeTool(ToolFeatures features, boolean success) {
+        if (features != null) {
+            model.toolObservations++;
+            update(model.toolWeights, features.toArray(), success);
+            stamp();
+        }
+    }
+
+    private void update(double[] weights, double[] values, boolean success) {
+        double reward = success ? 1.0 : -1.0;
+        long observations = model.observations + model.itemObservations + model.toolObservations;
+        double rate = LEARNING_RATE / Math.sqrt(1.0 + observations / 40.0);
+        for (int i = 0; i < weights.length; i++) {
+            weights[i] = clamp(weights[i] + reward * rate * (values[i] - 0.5), 0.04, 0.55);
+        }
+        normalize(weights);
+    }
+
+    private void stamp() {
         model.lastUpdatedAt = System.currentTimeMillis();
     }
 
-    public long observations() {
-        return model.observations;
+    private static double scoreVector(double[] values, double[] weights) {
+        if (values == null || weights == null || values.length != weights.length) return 0.0;
+        double score = 0.0;
+        for (int i = 0; i < weights.length; i++) score += weights[i] * values[i];
+        return clamp(score, 0.0, 1.0);
+    }
+
+    private static void normalize(double[] weights) {
+        double sum = 0.0;
+        for (double weight : weights) sum += weight;
+        if (!Double.isFinite(sum) || sum <= 0.0) return;
+        for (int i = 0; i < weights.length; i++) weights[i] /= sum;
+    }
+
+    private static double clamp(double value, double min, double max) {
+        if (!Double.isFinite(value)) return min;
+        return Math.max(min, Math.min(max, value));
     }
 
     public Model snapshot() {
         Model copy = new Model();
         copy.weights = model.weights.clone();
+        copy.itemWeights = model.itemWeights.clone();
+        copy.toolWeights = model.toolWeights.clone();
+        copy.inventoryWeights = model.inventoryWeights.clone();
         copy.observations = model.observations;
+        copy.itemObservations = model.itemObservations;
+        copy.toolObservations = model.toolObservations;
         copy.lastUpdatedAt = model.lastUpdatedAt;
         return copy;
     }
@@ -70,46 +103,31 @@ public final class SandBrain {
             model = new Model();
             return;
         }
-
         Model restored = new Model();
-        if (saved.weights != null && saved.weights.length == DEFAULT_WEIGHTS.length) {
-            for (int i = 0; i < restored.weights.length; i++) {
-                double weight = saved.weights[i];
-                restored.weights[i] = Double.isFinite(weight)
-                        ? clamp(weight, 0.05, 0.45) : DEFAULT_WEIGHTS[i];
-            }
-        }
+        // Keep v6.3's mining weights and add defaults for newly introduced decision heads.
+        restored.weights = validWeights(saved.weights, DEFAULT_MINING_WEIGHTS);
+        restored.itemWeights = validWeights(saved.itemWeights, DEFAULT_ITEM_WEIGHTS);
+        restored.toolWeights = validWeights(saved.toolWeights, DEFAULT_TOOL_WEIGHTS);
+        restored.inventoryWeights = validWeights(saved.inventoryWeights, DEFAULT_INVENTORY_WEIGHTS);
         restored.observations = Math.max(0L, saved.observations);
+        restored.itemObservations = Math.max(0L, saved.itemObservations);
+        restored.toolObservations = Math.max(0L, saved.toolObservations);
         restored.lastUpdatedAt = Math.max(0L, saved.lastUpdatedAt);
         model = restored;
-        normalizeWeights();
     }
 
-    private void normalizeWeights() {
-        double sum = 0.0;
-        for (double weight : model.weights) sum += weight;
-        if (!Double.isFinite(sum) || sum <= 0.0) {
-            model.weights = DEFAULT_WEIGHTS.clone();
-            return;
+    private static double[] validWeights(double[] source, double[] defaults) {
+        if (source == null || source.length != defaults.length) return defaults.clone();
+        double[] copy = source.clone();
+        for (int i = 0; i < copy.length; i++) {
+            if (!Double.isFinite(copy[i]) || copy[i] < 0.01 || copy[i] > 0.8) return defaults.clone();
         }
-        for (int i = 0; i < model.weights.length; i++) {
-            model.weights[i] /= sum;
-        }
+        normalize(copy);
+        return copy;
     }
 
-    private static double clamp(double value, double min, double max) {
-        if (!Double.isFinite(value)) return min;
-        return Math.max(min, Math.min(max, value));
-    }
-
-    public record Features(
-            double proximity,
-            double routeAccessibility,
-            double expectedYield,
-            double clusterDensity,
-            double regionReliability,
-            double visibility
-    ) {
+    public record Features(double proximity, double routeAccessibility, double expectedYield,
+                           double clusterDensity, double regionReliability, double visibility) {
         public Features {
             proximity = unit(proximity);
             routeAccessibility = unit(routeAccessibility);
@@ -118,22 +136,60 @@ public final class SandBrain {
             regionReliability = unit(regionReliability);
             visibility = unit(visibility);
         }
-
         private double[] toArray() {
-            return new double[]{
-                    proximity, routeAccessibility, expectedYield,
-                    clusterDensity, regionReliability, visibility
-            };
-        }
-
-        private static double unit(double value) {
-            return clamp(value, 0.0, 1.0);
+            return new double[]{proximity, routeAccessibility, expectedYield,
+                    clusterDensity, regionReliability, visibility};
         }
     }
 
+    public record ItemFeatures(double proximity, double routeAccessibility, double quantity,
+                               double capacityFit, double sandPriority) {
+        public ItemFeatures {
+            proximity = unit(proximity);
+            routeAccessibility = unit(routeAccessibility);
+            quantity = unit(quantity);
+            capacityFit = unit(capacityFit);
+            sandPriority = unit(sandPriority);
+        }
+        private double[] toArray() {
+            return new double[]{proximity, routeAccessibility, quantity, capacityFit, sandPriority};
+        }
+    }
+
+    public record ToolFeatures(double tier, double durabilityRatio, double remainingDurability) {
+        public ToolFeatures {
+            tier = unit(tier);
+            durabilityRatio = unit(durabilityRatio);
+            remainingDurability = unit(remainingDurability);
+        }
+        private double[] toArray() {
+            return new double[]{tier, durabilityRatio, remainingDurability};
+        }
+    }
+
+    public record InventoryFeatures(double capacityPressure, double hungerPressure) {
+        public InventoryFeatures {
+            capacityPressure = unit(capacityPressure);
+            hungerPressure = unit(hungerPressure);
+        }
+        private double[] toArray() {
+            return new double[]{capacityPressure, hungerPressure};
+        }
+    }
+
+    private static double unit(double value) {
+        return clamp(value, 0.0, 1.0);
+    }
+
     public static final class Model {
-        public double[] weights = DEFAULT_WEIGHTS.clone();
+        // "weights" remains the v6.3 mining model field for save compatibility.
+        public double[] weights = DEFAULT_MINING_WEIGHTS.clone();
+        public double[] itemWeights = DEFAULT_ITEM_WEIGHTS.clone();
+        public double[] toolWeights = DEFAULT_TOOL_WEIGHTS.clone();
+        public double[] inventoryWeights = DEFAULT_INVENTORY_WEIGHTS.clone();
         public long observations;
+        public long itemObservations;
+        public long toolObservations;
         public long lastUpdatedAt;
     }
 }

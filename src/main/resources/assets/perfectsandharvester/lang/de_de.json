@@ -4,7 +4,7 @@
   "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistik-Dashboard",
   "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD-Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
-  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.2",
+  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.7",
   "screen.perfectsandharvester.description": "Funktionen und Einstellungen",
   "screen.perfectsandharvester.features": "Funktionen",
   "screen.perfectsandharvester.tuning": "Reichweite und Verhalten",
@@ -48,5 +48,6 @@
   "screen.perfectsandharvester.scan_budget": "Scan-Blöcke pro Tick",
   "screen.perfectsandharvester.item_candidates": "Item-Routenkandidaten",
   "screen.perfectsandharvester.shovel_reserve": "Schaufel-Durabilitätsreserve",
-  "screen.perfectsandharvester.sand_brain": "SandBrain-Lern-KI"
+  "screen.perfectsandharvester.sand_brain": "SandBrain-Lern-KI",
+  "screen.perfectsandharvester.clear_foliage": "Blätter und Ranken vor Sand abbauen"
 }

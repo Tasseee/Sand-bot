@@ -4,7 +4,7 @@
   "key.perfectsandharvester.dashboard": "Perfect Sand Harvester Statistics Dashboard",
   "key.perfectsandharvester.hud_editor": "Perfect Sand Harvester HUD Editor",
   "key.category.perfectsandharvester.main": "Perfect Sand Harvester",
-  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.2",
+  "screen.perfectsandharvester.title": "Perfect Sand Harvester 6.7",
   "screen.perfectsandharvester.description": "Features and configuration",
   "screen.perfectsandharvester.features": "Features",
   "screen.perfectsandharvester.tuning": "Range and behavior",
@@ -48,5 +48,6 @@
   "screen.perfectsandharvester.scan_budget": "Scan blocks per tick",
   "screen.perfectsandharvester.item_candidates": "Item route candidates",
   "screen.perfectsandharvester.shovel_reserve": "Shovel durability reserve",
-  "screen.perfectsandharvester.sand_brain": "SandBrain adaptive learner"
+  "screen.perfectsandharvester.sand_brain": "SandBrain adaptive learner",
+  "screen.perfectsandharvester.clear_foliage": "Clear leaves and vines blocking sand"
 }

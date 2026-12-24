@@ -10,6 +10,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.client.render.RenderTickCounter;
 import de.perfectsandharvester.hud.PshHud;
 import net.minecraft.client.MinecraftClient;
@@ -1402,14 +1403,17 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             BlockPos snowCover = findSnowCover(client, targetSand);
             BlockPos aimTarget = snowCover != null ? snowCover : targetSand;
             if (!turnTowardBlock(player, aimTarget)) {
-                stopMining(client);
+                // A just-confirmed block may leave the interaction manager in its
+                // breaking state for the next target. Preserve that state while
+                // aligning; cancel only a still-tracked, unbroken target.
+                if (miningTarget != null) stopMining(client);
                 return;
             }
 
             if (client.interactionManager != null) {
                 var raycast = player.raycast(player.getBlockInteractionRange(), 1.0f, false);
                 if (!(raycast instanceof BlockHitResult blockHit)) {
-                    stopMining(client);
+                    if (miningTarget != null) stopMining(client);
                     if (++sandAimFailureTicks >= MAX_SAND_AIM_FAILURES) {
                         skipUnhittableSandTarget(client);
                     }
@@ -1417,11 +1421,14 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 }
 
                 BlockPos blockToMine = blockHit.getBlockPos();
+                BlockState hitState = client.world.getBlockState(blockToMine);
                 boolean hitSandTarget = blockToMine.equals(targetSand);
                 boolean hitSnowCover = snowCover != null && blockToMine.equals(snowCover)
-                        && client.world.getBlockState(blockToMine).isOf(Blocks.SNOW);
+                        && hitState.isOf(Blocks.SNOW);
+                boolean hitClearableFoliage = config.clearFoliageEnabled
+                        && isClearableFoliage(hitState);
 
-                if (!hitSandTarget && !hitSnowCover) {
+                if (!hitSandTarget && !hitSnowCover && !hitClearableFoliage) {
                     if (client.world.getBlockState(blockToMine).isOf(Blocks.SAND)) {
                         // Switch directly to this verified sand block without
                         // cancelling the currently held mining interaction.
@@ -1445,6 +1452,17 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 }
 
                 sandAimFailureTicks = 0;
+                boolean hasMiningTool = hitClearableFoliage
+                        ? selectBestFoliageTool(player) : selectBestShovel(player);
+                if (!hasMiningTool) {
+                    if (miningTarget != null) stopMining(client);
+                    sendMessage(client, hitClearableFoliage
+                            ? "§eBlätter/Ranken blockieren das Sandziel – keine geeignete Schaufel oder Schere"
+                            : "§cKeine Schaufel in der Hotbar – Mod pausiert");
+                    state = State.IDLE;
+                    releaseAllKeys(client);
+                    return;
+                }
                 if (!blockToMine.equals(miningTarget)) {
                     // Begin the newly validated target directly. Calling
                     // stopMining() here would cancel the held interaction and
@@ -2278,6 +2296,43 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         return true;
     }
 
+    private boolean selectBestFoliageTool(ClientPlayerEntity player) {
+        activeToolBrainFeatures = null;
+        if (config.autoToolManagement) {
+            int bestSlot = -1;
+            int bestRemaining = -1;
+            for (int slot = 0; slot < 9; slot++) {
+                ItemStack stack = player.getInventory().getStack(slot);
+                if (!stack.isOf(Items.SHEARS)) continue;
+                int remaining = stack.isDamageable()
+                        ? stack.getMaxDamage() - stack.getDamage()
+                        : Integer.MAX_VALUE;
+                if (remaining > bestRemaining && remaining > 0) {
+                    bestRemaining = remaining;
+                    bestSlot = slot;
+                }
+            }
+            if (bestSlot >= 0) {
+                player.getInventory().setSelectedSlot(bestSlot);
+                return true;
+            }
+        }
+        // If no shears are available, use the normal shovel fallback rather than
+        // getting stuck on a leaf block that is directly between the player and sand.
+        return selectBestShovel(player);
+    }
+
+    private boolean isClearableFoliage(BlockState state) {
+        return state.isIn(BlockTags.LEAVES)
+                || state.isOf(Blocks.VINE)
+                || state.isOf(Blocks.GLOW_LICHEN)
+                || state.isOf(Blocks.SHORT_GRASS)
+                || state.isOf(Blocks.TALL_GRASS)
+                || state.isOf(Blocks.FERN)
+                || state.isOf(Blocks.LARGE_FERN)
+                || state.isOf(Blocks.DEAD_BUSH);
+    }
+
     private int shovelTier(ItemStack stack) {
         if (stack.isOf(Items.NETHERITE_SHOVEL)) return 5;
         if (stack.isOf(Items.DIAMOND_SHOVEL)) return 4;
@@ -2303,8 +2358,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         float yawDelta = normalizeAngle(targetYaw - player.getYaw());
         float pitchDelta = targetPitch - player.getPitch();
 
-        float yawStep = smoothTurnStep(yawDelta, 8.0f, 0.65f, 0.28f);
-        float pitchStep = smoothTurnStep(pitchDelta, 6.0f, 0.55f, 0.28f);
+        // Faster easing reduces long pauses while keeping the camera motion continuous.
+        float yawStep = smoothTurnStep(yawDelta, 11.0f, 0.75f, 0.36f);
+        float pitchStep = smoothTurnStep(pitchDelta, 8.5f, 0.65f, 0.34f);
         player.setYaw(player.getYaw() + yawStep);
         player.setPitch(Math.max(-90.0f, Math.min(90.0f, player.getPitch() + pitchStep)));
 
@@ -2326,24 +2382,28 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         float[] offsets = {0.0f, 30.0f, -30.0f, 60.0f, -60.0f,
                 90.0f, -90.0f, 135.0f, -135.0f, 180.0f};
         float chosenYaw = Float.NaN;
-        double bestDirectionScore = Double.MAX_VALUE;
-        for (float offset : offsets) {
-            float candidate = wantedYaw + offset;
-            if (!isDirectionSafe(client, candidate)) continue;
 
-            double deviationFromRoute = Math.abs(normalizeAngle(candidate - wantedYaw));
-            double turnFromCurrent = Math.abs(normalizeAngle(candidate - player.getYaw()));
-            double score = deviationFromRoute * 2.0 + turnFromCurrent * 0.12;
+        // Reuse a still-safe heading while it remains close to the route. This
+        // prevents one-tick left/right changes when several directions score alike.
+        if (Float.isFinite(movementYawTarget)
+                && Math.abs(normalizeAngle(movementYawTarget - wantedYaw)) <= 60.0f
+                && isDirectionSafe(client, movementYawTarget)) {
+            chosenYaw = movementYawTarget;
+        }
 
-            // Small hysteresis: keep a previously chosen safe direction when its
-            // score is almost as good, rather than switching left/right each tick.
-            if (Float.isFinite(movementYawTarget)
-                    && Math.abs(normalizeAngle(candidate - movementYawTarget)) <= 14.0f) {
-                score -= 7.0;
-            }
-            if (score < bestDirectionScore) {
-                bestDirectionScore = score;
-                chosenYaw = candidate;
+        if (Float.isNaN(chosenYaw)) {
+            double bestDirectionScore = Double.MAX_VALUE;
+            for (float offset : offsets) {
+                float candidate = wantedYaw + offset;
+                if (!isDirectionSafe(client, candidate)) continue;
+
+                double deviationFromRoute = Math.abs(normalizeAngle(candidate - wantedYaw));
+                double turnFromCurrent = Math.abs(normalizeAngle(candidate - player.getYaw()));
+                double score = deviationFromRoute * 2.0 + turnFromCurrent * 0.12;
+                if (score < bestDirectionScore) {
+                    bestDirectionScore = score;
+                    chosenYaw = candidate;
+                }
             }
         }
         if (Float.isNaN(chosenYaw)) {
@@ -2354,20 +2414,20 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
         movementYawTarget = chosenYaw;
         float yawDifference = normalizeAngle(chosenYaw - player.getYaw());
-        float turnStep = smoothTurnStep(yawDifference, 7.0f, 0.55f, 0.26f);
+        float turnStep = smoothTurnStep(yawDifference, 10.0f, 0.75f, 0.34f);
         player.setYaw(player.getYaw() + turnStep);
         lastSetYaw = player.getYaw();
         modSetYawLastTick = true;
 
-        // Re-check the remaining angle after the eased camera step.
+        // Re-check the remaining angle after the eased camera step. Begin moving
+        // during the final part of the turn only when the current heading is safe.
         float remainingYaw = normalizeAngle(chosenYaw - player.getYaw());
-        // Do not walk sideways while the camera is still turning toward the route.
-        if (Math.abs(remainingYaw) > 10.0f) {
+        if (Math.abs(remainingYaw) > 22.0f && !isDirectionSafe(client, player.getYaw())) {
             stopMovement(client);
             return;
         }
 
-        double moveRadians = Math.toRadians(chosenYaw);
+        double moveRadians = Math.toRadians(player.getYaw());
         double moveX = -Math.sin(moveRadians);
         double moveZ = Math.cos(moveRadians);
         client.options.forwardKey.setPressed(true);

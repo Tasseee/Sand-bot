@@ -104,6 +104,8 @@ public final class PshSettingsScreen extends Screen {
                     1, 10, config.itemCandidateLimit, value -> config.itemCandidateLimit = value);
             addSlider("screen.perfectsandharvester.shovel_reserve", rightX, top + rowGap * 7, columnWidth,
                     0, 100, config.shovelDurabilityReserve, value -> config.shovelDurabilityReserve = value);
+            addToggle("screen.perfectsandharvester.clear_foliage", leftX, top + rowGap * 8,
+                    () -> config.clearFoliageEnabled, value -> config.clearFoliageEnabled = value);
         }
 
         this.addDrawableChild(ButtonWidget.builder(

@@ -298,6 +298,26 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
         if (state == State.IDLE) return;
 
+        // Dimension safety applies to every active workflow state, including
+        // RTP delays and menu handling, not only the sand-mining state.
+        if (config.dimensionCheck && client.world.getRegistryKey() != World.OVERWORLD) {
+            stopMovement(client);
+            stopMining(client);
+            resetOrderTracking();
+            targetSand = null;
+            targetSelectedAtMillis = 0L;
+            targetApproachAtMillis = 0L;
+            pendingBreaks.clear();
+            rollbackAttempts.clear();
+            clearPath();
+            state = State.IDLE;
+            manuallyPaused = false;
+            saveStats();
+            saveLearning();
+            sendMessage(client, "§cNicht in der Overworld – Farmer und RTP pausiert");
+            return;
+        }
+
         if (!config.hugoSmpEnabled && isOrderState(state)) {
             resetOrderTracking();
             state = State.ACTIVE;
@@ -439,14 +459,6 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private void handleActive(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
 
-        if (config.dimensionCheck && client.world.getRegistryKey() != World.OVERWORLD) {
-            stopMovement(client);
-            stopMining(client);
-            sendMessage(client, "§cFalsche Dimension – Mod pausiert");
-            state = State.IDLE;
-            saveStats();
-            return;
-        }
         if (config.playerSafetyEnabled) {
             PlayerEntity nearbyPlayer = findVisibleOtherPlayer(client, player);
             if (nearbyPlayer != null) {

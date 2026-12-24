@@ -1552,8 +1552,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     // Pending breaks temporarily reserve their vertical column while sand settles.
     private boolean hasPendingBreakBelow(BlockPos candidate) {
-        for (int drop = 0; drop <= 8; drop++) {
-            if (pendingBreaks.containsKey(candidate.down(drop))) return true;
+        int candidateY = candidate.getY();
+        for (BlockPos pending : pendingBreaks.keySet()) {
+            int verticalGap = candidateY - pending.getY();
+            if (pending.getX() == candidate.getX()
+                    && pending.getZ() == candidate.getZ()
+                    && verticalGap >= 0 && verticalGap <= 8) return true;
         }
         return false;
     }

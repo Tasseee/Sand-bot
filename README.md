@@ -1,4 +1,4 @@
-# Perfect Sand Harvester 6.0
+# Perfect Sand Harvester 6.8.0
 
 Fabric client mod for Minecraft **1.21.11**.
 

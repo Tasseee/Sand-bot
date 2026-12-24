@@ -75,6 +75,8 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private static final int MAX_PICKUP_SWEEP_TICKS = 160;
     private static final int BREAK_CONFIRMATION_TICKS = 7;
     private static final int NEXT_TARGET_SCAN_DELAY_TICKS = 1;
+    // Keep target selection responsive after a target disappears without rescanning every tick.
+    private static final int FAST_TARGET_RESCAN_TICKS = 2;
     private static final int FAILED_SAND_TARGET_COOLDOWN_TICKS = 240;
     // Count only failed aim/raycast checks after the view has reached the target.
     private static final int MAX_SAND_AIM_FAILURES = 5;
@@ -144,6 +146,12 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
     private int pathNoProgressTicks;
     private int pathReplanCount;
     private double lastWaypointDistance = Double.MAX_VALUE;
+    // Cache the best safe standing position for a stable target to avoid searching
+    // the same small block volume on every client tick.
+    private BlockPos standSearchTarget;
+    private BlockPos standSearchPosition;
+    private double standSearchStopRange = Double.NaN;
+    private int standSearchAge;
     private int stuckRecoveryCount;
     private float movementYawTarget = Float.NaN;
     private double movementDistanceHint;
@@ -494,12 +502,15 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             if (pickupSweepCollectedTargets >= MAX_ITEM_TARGETS_PER_SWEEP) {
                 finishPickupSweep(client);
             } else {
+                int collectedBefore = pickupSweepCollectedTargets;
                 if (handleItemPickup(client)) {
                     stopMining(client);
                     return;
                 }
-                if (pickupSweepCollectedTargets < MAX_ITEM_TARGETS_PER_SWEEP
-                        && findNearestItem(client, config.itemSearchRadius) != null) {
+                // A successfully collected target advances the sweep. Let the next
+                // tick select the next drop once; don't run a second full item/path scan now.
+                if (pickupSweepCollectedTargets > collectedBefore
+                        && pickupSweepCollectedTargets < MAX_ITEM_TARGETS_PER_SWEEP) {
                     stopMining(client);
                     stopMovement(client);
                     return;
@@ -1311,7 +1322,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                 stopMovement(client);
                 return;
             }
-            scanTicks = config.scanIntervalTicks;
+            scanTicks = Math.min(config.scanIntervalTicks, FAST_TARGET_RESCAN_TICKS);
             long scanStartedAt = System.nanoTime();
             targetSand = findNearestSand(client);
             if (targetSand != null) {
@@ -1489,7 +1500,9 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         // Build a utility-ranked shortlist. Sand columns and nearby clusters have
         // higher yield per trip, while visibility and learned route outcomes keep
         // the planner grounded in reachable, previously reliable locations.
-        List<SandCandidate> candidates = new ArrayList<>();
+        int shortlistLimit = Math.max(24, config.routeCandidateLimit * 5);
+        PriorityQueue<SandCandidate> candidates = new PriorityQueue<>(shortlistLimit,
+                Comparator.comparingDouble((SandCandidate candidate) -> candidate.baseScore).reversed());
         double reach = player.getBlockInteractionRange();
 
         var iterator = sandCache.iterator();
@@ -1535,19 +1548,26 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             double yieldUtility = (columnCount - 1) / 7.0;
             double reliabilityUtility = 1.0
                     - Math.max(0.0, Math.min(1.0, (learnedPenalty + 2.5) / 10.0));
-            candidates.add(new SandCandidate(candidate, score,
-                    proximityUtility, yieldUtility, reliabilityUtility));
+            SandCandidate scored = new SandCandidate(candidate, score,
+                    proximityUtility, yieldUtility, reliabilityUtility);
+            if (candidates.size() < shortlistLimit) {
+                candidates.add(scored);
+            } else if (score < candidates.peek().baseScore) {
+                candidates.poll();
+                candidates.add(scored);
+            }
         }
 
-        candidates.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
+        // Keep only the best utility-ranked candidates. A bounded heap avoids sorting
+        // every cached sand block when a large region contains thousands of candidates.
+        List<SandCandidate> shortlist = new ArrayList<>(candidates);
+        shortlist.sort(Comparator.comparingDouble(candidate -> candidate.baseScore));
 
-        // Estimate local cluster density only for a bounded shortlist. This avoids
-        // a quadratic world scan while still identifying productive nearby patches.
-        int clusterChecks = Math.min(candidates.size(), Math.max(24, config.routeCandidateLimit * 5));
+        int clusterChecks = shortlist.size();
         List<SandCandidate> clusterRanked = new ArrayList<>(clusterChecks);
         int clusterRadiusSquared = config.sandClusterRadius * config.sandClusterRadius;
         for (int i = 0; i < clusterChecks; i++) {
-            SandCandidate candidate = candidates.get(i);
+            SandCandidate candidate = shortlist.get(i);
             int neighbors = 0;
             int closeNeighbors = 0;
             BlockPos.Mutable neighborPos = new BlockPos.Mutable();
@@ -1555,6 +1575,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             // Count nearby cached blocks by bounded coordinate lookups. This keeps
             // cluster scoring proportional to the configured neighborhood rather
             // than scanning the full sand cache for every shortlist entry.
+            neighborScan:
             for (int dy = -4; dy <= 4; dy++) {
                 for (int dx = -config.sandClusterRadius; dx <= config.sandClusterRadius; dx++) {
                     for (int dz = -config.sandClusterRadius; dz <= config.sandClusterRadius; dz++) {
@@ -1570,6 +1591,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
                         if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && Math.abs(dz) <= 1) {
                             closeNeighbors++;
                         }
+                        if (neighbors >= 5 && closeNeighbors >= 5) break neighborScan;
                     }
                 }
             }
@@ -1894,6 +1916,10 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         pathNoProgressTicks = 0;
         pathReplanCount = 0;
         lastWaypointDistance = Double.MAX_VALUE;
+        standSearchTarget = null;
+        standSearchPosition = null;
+        standSearchStopRange = Double.NaN;
+        standSearchAge = 0;
         movementYawTarget = Float.NaN;
         movementDistanceHint = 0.0;
     }
@@ -1906,7 +1932,32 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
             return;
         }
 
-        BlockPos goal = findStandPosition(client, target, stopRange);
+        BlockPos targetKey = new BlockPos(
+                (int) Math.floor(target.x), (int) Math.floor(target.y), (int) Math.floor(target.z));
+        boolean sameStandSearch = targetKey.equals(standSearchTarget)
+                && Math.abs(stopRange - standSearchStopRange) < 0.01;
+        BlockPos goal = null;
+        if (sameStandSearch && standSearchAge > 0) {
+            goal = standSearchPosition;
+            if (goal != null && (!isPathNode(client, goal)
+                    || goal.toCenterPos().squaredDistanceTo(target) > (stopRange + 1.0) * (stopRange + 1.0))) {
+                goal = null;
+                standSearchAge = 0;
+            } else {
+                standSearchAge--;
+            }
+        }
+        if (!sameStandSearch || standSearchAge <= 0) {
+            goal = findStandPosition(client, target, stopRange);
+            standSearchTarget = targetKey;
+            standSearchStopRange = stopRange;
+            standSearchPosition = goal;
+            standSearchAge = Math.max(2, config.pathCacheTicks);
+        } else if (goal == null && standSearchPosition != null) {
+            // A cached point became invalid and will be recomputed on the next tick.
+            standSearchAge = 0;
+        }
+
         if (goal == null) {
             // No safe standing position was found. Do not blindly walk through
             // obstacles; let the stuck recovery logic choose another target.

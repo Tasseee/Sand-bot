@@ -131,6 +131,15 @@ public class PshConfig {
         hudY = clamp(hudY, 0, 1200);
         hudScalePercent = clamp(hudScalePercent, 70, 150);
         playerDetectionRadius = clamp(playerDetectionRadius, 4, 48);
+        dangerMobRadius = clamp(dangerMobRadius, 1.0, 64.0);
+        creeperRange = clamp(creeperRange, 1.0, 24.0);
+        wardenRange = clamp(wardenRange, 1.0, 64.0);
+        witherRange = clamp(witherRange, 1.0, 64.0);
+        blazeRange = clamp(blazeRange, 1.0, 32.0);
+        ghastRange = clamp(ghastRange, 1.0, 64.0);
+        endermanRange = clamp(endermanRange, 1.0, 32.0);
+        tntDangerRange = clamp(tntDangerRange, 1.0, 32.0);
+        sprintMinDistance = clamp(sprintMinDistance, 1.0, 64.0);
         achievementTier = clamp(achievementTier, 0, 6);
         orderMenuSlots = clamp(orderMenuSlots, 1, 54);
         orderNextPageSlot = clamp(orderNextPageSlot, 0, 53);
@@ -139,7 +148,16 @@ public class PshConfig {
         orderMenuTimeoutTicks = clamp(orderMenuTimeoutTicks, 20, 1200);
         orderMaxPages = clamp(orderMaxPages, 1, 30);
         orderClickDelayTicks = clamp(orderClickDelayTicks, 1, 100);
-        if (orderCommand == null || orderCommand.isBlank()) orderCommand = "order sand";
+        if (orderCommand == null) {
+            orderCommand = "order sand";
+        } else {
+            // Commands are single-line chat input; strip control characters and
+            // cap the length so a malformed profile cannot inject extra lines.
+            orderCommand = orderCommand.replaceAll("[\\r\\n\\t]", " ").trim();
+            if (orderCommand.isBlank()) orderCommand = "order sand";
+            if (orderCommand.length() > 128) orderCommand = orderCommand.substring(0, 128).trim();
+            if (orderCommand.isBlank()) orderCommand = "order sand";
+        }
     }
 
     /** Copies the public plain-data settings from a loaded profile. */

@@ -2099,6 +2099,7 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
 
     private boolean selectBestShovel(ClientPlayerEntity player) {
         int selectedSlot = player.getInventory().getSelectedSlot();
+        activeToolBrainFeatures = null;
         if (!config.autoToolManagement) {
             ItemStack selected = player.getInventory().getStack(selectedSlot);
             if (shovelTier(selected) <= 0) return false;
@@ -2139,15 +2140,29 @@ public class PerfectSandHarvesterClient implements ClientModInitializer {
         }
 
         if (safestSlot < 0) {
+            int fallbackScore = -1;
             for (int slot = 0; slot < 9; slot++) {
                 ItemStack stack = player.getInventory().getStack(slot);
-                if (shovelTier(stack) <= 0) continue;
+                int tier = shovelTier(stack);
+                if (tier <= 0) continue;
                 int remaining = stack.isDamageable()
                         ? stack.getMaxDamage() - stack.getDamage()
                         : Integer.MAX_VALUE;
-                if (remaining > safestRemainingDurability) {
+                double durabilityRatio = stack.isDamageable()
+                        ? (double) remaining / stack.getMaxDamage() : 1.0;
+                SandBrain.ToolFeatures toolFeatures = new SandBrain.ToolFeatures(
+                        tier / 5.0, durabilityRatio, Math.min(1.0, remaining / 500.0));
+                double learnedPreference = config.sandBrainEnabled
+                        ? sandBrain.scoreTool(toolFeatures) : 0.0;
+                // Even below the preferred reserve, favor tool tier before remaining durability.
+                int score = tier * 10_000 + (int) Math.round(durabilityRatio * 700)
+                        + (int) Math.round(learnedPreference * 299)
+                        + Math.min(remaining, 2_000);
+                if (score > fallbackScore) {
+                    fallbackScore = score;
                     safestSlot = slot;
                     safestRemainingDurability = remaining;
+                    activeToolBrainFeatures = toolFeatures;
                 }
             }
         }
